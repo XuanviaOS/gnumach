@@ -1,55 +1,61 @@
-# Prerequisites
-*.d
+*~
 
-# Object files
+.deps/
+.dirstamp
 *.o
-*.ko
-*.obj
-*.elf
-
-# Linker output
-*.ilk
-*.map
-*.exp
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Libraries
-*.lib
 *.a
-*.la
-*.lo
+/gnumach
+/gnumach-undef
+/gnumach-undef-bad
+/gnumach.msgids
+dist
+build*
 
-# Shared objects (inc. Windows DLLs)
-*.dll
-*.so
-*.so.*
-*.dylib
+patches
+.pc
+tags
 
-# Executables
-*.exe
-*.out
-*.app
-*.i*86
-*.x86_64
-*.hex
+Makefile.in.rej
+Makefile.in.orig
 
-# Debug files
-*.dSYM/
-*.su
-*.idb
-*.pdb
+# Makerules.am
+*.gz
+*.stripped
 
-# Kernel Module Compile Results
-*.mod*
-*.cmd
-.tmp_versions/
-modules.order
-Module.symvers
-Mkfile.old
-dkms.conf
+# Makerules.mig.am
+*.user.*
+*.server.*
 
-# debug information files
-*.dwo
+autom4te.cache/
+build-aux/
+/INSTALL
+/Makefile
+/Makefile.in
+/aclocal.m4
+/config.h
+/config.h.in
+/config.log
+/config.status
+/config.status.orig
+/configure
+/stamp-h1
+/version.c
+
+# Ignore arch symlinks
+/machine
+/mach/machine
+/linux/src/include/asm
+/linux/dev/include/asm
+
+/doc/mach.aux
+/doc/mach.cp
+/doc/mach.cps
+/doc/mach.fn
+/doc/mach.fns
+/doc/mach.ky
+/doc/mach.log
+/doc/mach.pdf
+/doc/mach.pg
+/doc/mach.toc
+/doc/mach.tp
+/doc/mach.vr
