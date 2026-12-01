@@ -320,6 +320,9 @@ libkernel_a_SOURCES += \
 	device/subrs.c \
 	device/subrs.h \
 	device/tty.h
+if HOST_DIRECT_BOOT
+libkernel_a_SOURCES += device/polled_tty.c device/polled_tty.h
+endif
 EXTRA_DIST += \
 	device/device.srv \
 	device/device_pager.srv \
@@ -613,3 +616,6 @@ include x86_64/Makefrag.am
 
 # aarch64.
 include aarch64/Makefrag.am
+include riscv64/Makefrag.am
+include loongarch64/Makefrag.am
+include mips64el/Makefrag.am

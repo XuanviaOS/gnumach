@@ -7,9 +7,13 @@ uses to define interfaces for implementing in a distributed multi-server
 fashion the services a traditional operating system kernel provides.
 
 GNU Mach runs on 32-bit x86 machines.  A version running on 64-bit x86
-(x86_64) machines is in progress.  Volunteers interested in ports to
-other architectures are sought; please contact us (see below) if you'd
-like to help.
+(x86_64) machines is in progress.  This tree also targets QEMU virt on
+AArch64, RISC-V 64 and LoongArch64, and QEMU Malta on MIPS64EL.  These
+ports currently run with one CPU and native 64-bit userspace, with DDB
+disabled.  See doc/initrd-bootstrap for their QEMU boot format and
+tests/README for the regression tests.  The initrd root disk is backed by
+RAM: writes are discarded when the machine shuts down.  Booting this way
+does not test a persistent storage driver.
 
 libmach, bootloaders, default pagers, and the like are not part of
 this distribution.  For libraries, we refer you to the GNU C Library,
@@ -23,7 +27,7 @@ instead is packaged separately: GNU MIG.
 
 Generic installation instructions may be found in the file INSTALL.
 
-By default, most drivers for network boards are included, as well as
+On x86, most drivers for network boards are included by default, as are
 drivers for IDE, SCSI and AHCI disks.
 
 If you want the in-kernel debugger compiled in, specify --enable-kdb

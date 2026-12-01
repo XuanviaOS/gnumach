@@ -56,8 +56,8 @@ AC_CANONICAL_HOST
 
 AC_ARG_ENABLE([platform],
   AS_HELP_STRING([--enable-platform=PLATFORM], [specify the platform to build a
-    kernel for.  Defaults to `at' for `i?86'.  The other possibility is
-    `xen'.]),
+    kernel for.  Defaults to `at' on x86 and `virt' on AArch64, RISC-V and LoongArch.  x86 also
+    supports `xen'. MIPS64EL defaults to `malta'.]),
   [host_platform=$enable_platform],
   [host_platform=default])
 [# Supported configurations.
@@ -68,8 +68,14 @@ case $host_platform:$host_cpu in
     [host_platform=at;;
   at:i?86 | xen:i?86 | at:x86_64 | xen:x86_64)
     :;;
-  *:aarch64)
-    ;;
+  default:aarch64 | default:riscv64 | default:loongarch64)
+    host_platform=virt;;
+  virt:aarch64 | virt:riscv64 | virt:loongarch64)
+    :;;
+  default:mips64el)
+    host_platform=malta;;
+  malta:mips64el)
+    :;;
   *)]
     AC_MSG_ERROR([unsupported combination of cpu type `$host_cpu' and platform
       `$host_platform'.])[;;
@@ -103,11 +109,12 @@ AC_PROG_RANLIB
 AC_CHECK_TOOL([AR], [ar])
 AC_CHECK_TOOL([LD], [ld])
 AC_CHECK_TOOL([NM], [nm])
+AC_CHECK_TOOL([OBJCOPY], [objcopy])
 
 AC_CHECK_TOOL([MIG], [mig], [no])
 AC_ARG_VAR([MIG], [Path to the mig tool])
 
-if test x$MIG = xno
+if test "x$MIG" = xno
 then
     AC_MSG_WARN([mig was not found, we will not be able to build a kernel, only install headers. Install or build mig against them, and run configure again. If you already did so, perhaps you need to specify the path with MIG=])
     MIG=mig
@@ -179,6 +186,14 @@ m4_include([x86_64/configfrag.ac])
 
 # aarch64
 m4_include([aarch64/configfrag.ac])
+m4_include([riscv64/configfrag.ac])
+m4_include([loongarch64/configfrag.ac])
+m4_include([mips64el/configfrag.ac])
+AM_CONDITIONAL([HOST_FDT_BOOT], [test "$host_platform" = virt])
+AM_CONDITIONAL([HOST_INITRD_BOOT],
+  [test "$host_platform" = virt || test "$host_platform" = malta])
+AM_CONDITIONAL([HOST_DIRECT_BOOT],
+  [test "$host_platform" = virt || test "$host_platform" = malta])
 
 # General options.
 m4_include([configfrag.ac])
