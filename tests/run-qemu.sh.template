@@ -20,8 +20,21 @@ set -e
 log="tests/test-TESTNAME.raw"
 exec 3<&0
 virtio_disk=
+cpu_count=${MACH_TEST_CPUS:-QEMU_DEFAULT_CPUS}
+case QEMU_BIN in
+    qemu-system-mips64el) boot_prefix="mach-cpus=$cpu_count " ;;
+    *) boot_prefix= ;;
+esac
+test_mode=
+if [ "${MACH_TEST_DEFAULT_PSET:-0}" = 1 ]; then
+    boot_prefix="${boot_prefix}mach-smp=default "
+    test_mode=' default'
+fi
 
-if QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
+if QEMU_INITRD_BOOT && [ 'TESTNAME' = smp ]; then
+    set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
+        -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume) '"$cpu_count$test_mode"
+elif QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
     if ! command -v cpio >/dev/null; then
         echo 'skipping, cpio not found for the initrd test'
         exit 77
@@ -54,29 +67,38 @@ if QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
     input_pid=$!
     exec 3< "$workdir/input"
     set -- -kernel 'GNUMACH_IMAGE' -initrd "$workdir/modules.cpio"
+    if [ -n "$boot_prefix" ]; then
+        set -- "$@" -append "$boot_prefix"
+    fi
 elif QEMU_INITRD_BOOT && [ 'TESTNAME' = virtio-blk ]; then
     workdir=$(mktemp -d tests/virtio-blk.XXXXXX)
     trap 'rm -rf "$workdir"' EXIT
     virtio_disk="$workdir/writable.img"
     readonly_disk="$workdir/readonly.img"
+    large_disk="$workdir/large.img"
+    large_records=4294967808
     truncate -s 128K "$virtio_disk"
     truncate -s 64K "$readonly_disk"
+    truncate -s "$((large_records * 512))" "$large_disk"
     set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
-        -append 'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)' \
+        -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)' \
         -drive "if=none,id=writable,format=raw,file=$virtio_disk" \
-        -drive "if=none,id=readonly,format=raw,readonly=on,file=$readonly_disk"
+        -drive "if=none,id=readonly,format=raw,readonly=on,file=$readonly_disk" \
+        -drive "if=none,id=large,format=raw,file=$large_disk"
     case QEMU_BIN in
         qemu-system-aarch64|qemu-system-riscv64)
             set -- "$@" -global virtio-mmio.force-legacy=false \
                 -device virtio-blk-device,drive=writable \
-                -device virtio-blk-device,drive=readonly ;;
+                -device virtio-blk-device,drive=readonly \
+                -device virtio-blk-device,drive=large ;;
         qemu-system-loongarch64|qemu-system-mips64el)
             set -- "$@" -device virtio-blk-pci,disable-legacy=on,drive=writable \
-                -device virtio-blk-pci,disable-legacy=on,drive=readonly ;;
+                -device virtio-blk-pci,disable-legacy=on,drive=readonly \
+                -device virtio-blk-pci,disable-legacy=on,drive=large ;;
     esac
 elif QEMU_INITRD_BOOT; then
     set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
-        -append 'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
+        -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
 elif QEMU_FDT_BOOT; then
     set -- -kernel 'GNUMACH_IMAGE' \
         -device 'guest-loader,addr=QEMU_MODULE_ADDRESS,kernel=tests/module-TESTNAME,bootargs=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
@@ -91,7 +113,7 @@ if PLATFORM_XEN && [ ! -e 'XEN_BIN' ]; then
 fi
 
 if which QEMU_BIN >/dev/null ; then
-    if ! timeout -v --foreground --kill-after=3 120s QEMU_BIN QEMU_OPTS "$@" <&3 \
+    if ! timeout -v --foreground --kill-after=3 120s QEMU_BIN QEMU_OPTS -smp "$cpu_count" "$@" <&3 \
             | tee $log | sed -n "/TEST_OUTPUT_START/"',$p' ; then
         exit 10  # timeout
     fi
@@ -102,12 +124,16 @@ if which QEMU_BIN >/dev/null ; then
         exit 12  # missing reboot marker, maybe the kernel crashed
     fi
     if [ -n "$virtio_disk" ]; then
-        dd if="$virtio_disk" of="$workdir/last-sector" bs=512 skip=255 count=1 status=none
-        LC_ALL=C tr -d 'V' < "$workdir/last-sector" > "$workdir/mismatched"
-        if [ "$(wc -c < "$workdir/last-sector")" -ne 512 ] || [ -s "$workdir/mismatched" ]; then
-            echo "VirtIO block write did not persist"
-            exit 1
-        fi
+        check_sector() {
+            dd if="$1" of="$workdir/last-sector" bs=512 skip="$2" count=1 status=none
+            LC_ALL=C tr -d "$3" < "$workdir/last-sector" > "$workdir/mismatched"
+            if [ "$(wc -c < "$workdir/last-sector")" -ne 512 ] || [ -s "$workdir/mismatched" ]; then
+                echo "VirtIO block write did not persist at sector $2 of $1"
+                exit 1
+            fi
+        }
+        check_sector "$virtio_disk" 255 V
+        check_sector "$large_disk" "$((large_records - 1))" L
     fi
 else
     echo "skipping, QEMU_BIN not found"

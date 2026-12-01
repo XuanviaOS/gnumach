@@ -31,6 +31,7 @@ $(MACH_TESTINSTALL):
 	$(MAKE) install-data DESTDIR=$@
 
 prepare-test: $(MACH_TESTINSTALL)
+	@test -n "$(USER_MIG)" || { echo 'Set USER_MIG to a MIG for the test userspace ABI.' >&2; exit 1; }
 
 $(MIG_OUTDIR):
 	mkdir -p $@
@@ -131,6 +132,9 @@ TESTCFLAGS = -static -nostartfiles -nolibc \
 	-ggdb3 \
 	-DMIG_EOPNOTSUPP
 
+if HOST_aarch64
+TESTCFLAGS += -mno-outline-atomics
+endif
 if HOST_riscv64
 TESTCFLAGS += $(RISCV_BASE_FLAGS)
 endif
@@ -267,7 +271,9 @@ endif
 endif
 
 if enable_smp
-QEMU_OPTS += -smp 2
+QEMU_SMP_CPUS ?= 2
+else
+QEMU_SMP_CPUS ?= 1
 endif
 
 if PLATFORM_xen
@@ -307,6 +313,7 @@ tests/test-%: $(TEST_BOOT_DEPENDENCIES) $(srcdir)/tests/run-qemu.sh.template
 		    -e "s/QEMU_FDT_BOOT/$(QEMU_FDT_BOOT)/g"	\
 		    -e "s/QEMU_INITRD_BOOT/$(QEMU_INITRD_BOOT)/g"	\
 		    -e "s/QEMU_MODULE_ADDRESS/$(QEMU_MODULE_ADDRESS)/g"	\
+		    -e "s/QEMU_DEFAULT_CPUS/$(QEMU_SMP_CPUS)/g"	\
 		    -e "s|GNUMACH_IMAGE|$(GNUMACH)|g"		\
 		    -e "s|XEN_BIN|$(XEN_BIN)|g"				\
 		    -e "s/PLATFORM_XEN/$(PLATFORM_XEN)/g"		\
@@ -336,6 +343,27 @@ FP_USER_TESTS = \
 	tests/test-thread-state-fp
 
 USER_TESTS = $(COMMON_USER_TESTS) $(FP_USER_TESTS)
+if HOST_aarch64
+if enable_smp
+USER_TESTS += tests/test-smp
+endif
+endif
+if HOST_riscv64
+if enable_smp
+USER_TESTS += tests/test-smp
+endif
+endif
+if HOST_loongarch64
+if enable_smp
+USER_TESTS += tests/test-smp
+endif
+endif
+if HOST_mips64el
+if enable_smp
+USER_TESTS += tests/test-smp
+endif
+QEMU_BOOT_PREFIX = mach-cpus=$(QEMU_SMP_CPUS)
+endif
 if HOST_INITRD_BOOT
 USER_TESTS += tests/test-initrd tests/test-virtio-blk
 endif
@@ -352,18 +380,18 @@ run-%: tests/test-%
 # don't reuse the launcher script as the timeout would kill the debug session
 if HOST_INITRD_BOOT
 debug-%: tests/module-% $(GNUMACH)
-	$(QEMU_BIN) $(QEMU_OPTS) -kernel $(GNUMACH) -initrd $< \
-		-append 'mach-module=$< $${host-port} $${device-port} $$(task-create) $$(task-resume)' \
+	$(QEMU_BIN) $(QEMU_OPTS) -smp $(QEMU_SMP_CPUS) -kernel $(GNUMACH) -initrd $< \
+		-append '$(if $(QEMU_BOOT_PREFIX),$(QEMU_BOOT_PREFIX) )mach-module=$(notdir $<) $${host-port} $${device-port} $$(task-create) $$(task-resume)$(if $(filter smp,$*), $(QEMU_SMP_CPUS))' \
 		-gdb tcp::$(QEMU_GDB_PORT) -S
 else
 if HOST_FDT_BOOT
 debug-%: tests/module-% $(GNUMACH)
-	$(QEMU_BIN) $(QEMU_OPTS) -kernel $(GNUMACH) \
+	$(QEMU_BIN) $(QEMU_OPTS) -smp $(QEMU_SMP_CPUS) -kernel $(GNUMACH) \
 		-device 'guest-loader,addr=$(QEMU_MODULE_ADDRESS),kernel=$<,bootargs=$< $${host-port} $${device-port} $$(task-create) $$(task-resume)' \
 		-gdb tcp::$(QEMU_GDB_PORT) -S
 else
 debug-%: tests/test-%.iso
-	$(QEMU_BIN) $(QEMU_OPTS) -cdrom $< -gdb tcp::$(QEMU_GDB_PORT) -S \
+	$(QEMU_BIN) $(QEMU_OPTS) -smp $(QEMU_SMP_CPUS) -cdrom $< -gdb tcp::$(QEMU_GDB_PORT) -S \
 		| sed -n "/$(TEST_START_MARKER)/"',$$p'
 endif
 endif

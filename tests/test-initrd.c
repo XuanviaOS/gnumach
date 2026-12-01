@@ -31,6 +31,14 @@ int main(int argc, char *argv[], int envc, char *envp[])
   ASSERT(status[DEV_GET_RECORDS_DEVICE_RECORDS] > 1, "missing ramdisk records");
   last_record = status[DEV_GET_RECORDS_DEVICE_RECORDS] - 1;
 
+  status_count = DEV_GET_RECORDS64_COUNT;
+  result = device_get_status(device, DEV_GET_RECORDS64, status, &status_count);
+  ASSERT_RET(result, "getting the 64-bit ramdisk geometry");
+  ASSERT(status_count == DEV_GET_RECORDS64_COUNT, "unexpected 64-bit ramdisk status size");
+  ASSERT(status[DEV_GET_RECORDS64_RECORD_SIZE] == 512, "unexpected 64-bit record size");
+  ASSERT(status[DEV_GET_RECORDS64_DEVICE_RECORDS_LO] == last_record + 1 &&
+         status[DEV_GET_RECORDS64_DEVICE_RECORDS_HI] == 0, "wrong 64-bit ramdisk record count");
+
   result = device_read_inband(device, 0, (UINT64_MAX / 512) + 1, 1, data, &count);
   ASSERT(result == D_INVALID_RECNUM, "ramdisk record number wraps around");
 

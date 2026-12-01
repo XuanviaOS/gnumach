@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <testlib.h>
 #include <device.user.h>
 #include <mach.user.h>
@@ -9,10 +10,13 @@ enum {
   READONLY_RECORDS = 128,
 };
 
+static const uint64_t large_records = (UINT64_C(1) << 32) + 512;
+
 int main(int argc, char *argv[], int envc, char *envp[])
 {
-  char disk_names[][4] = { "vd0", "vd1" };
+  char disk_names[][4] = { "vd0", "vd1", "vd2" };
   mach_port_t writable = MACH_PORT_NULL;
+  mach_port_t large = MACH_PORT_NULL;
   io_buf_ptr_inband_t sector_data;
   mach_msg_type_number_t count;
   io_buf_ptr_t read_buffer;
@@ -26,18 +30,30 @@ int main(int argc, char *argv[], int envc, char *envp[])
        disk++)
     {
       dev_status_data_t status;
-      mach_msg_type_number_t status_count = DEV_GET_RECORDS_COUNT;
+      mach_msg_type_number_t status_count = DEV_GET_RECORDS64_COUNT;
       mach_port_t device;
       char *name = disk_names[disk];
+      uint64_t records;
 
       result = device_open(device_priv(), D_READ, name, &device);
       ASSERT_RET(result, "opening a VirtIO block disk");
+      result = device_get_status(device, DEV_GET_RECORDS64, status, &status_count);
+      ASSERT_RET(result, "getting the 64-bit VirtIO disk geometry");
+      ASSERT(status_count == DEV_GET_RECORDS64_COUNT, "wrong 64-bit geometry size");
+      ASSERT(status[DEV_GET_RECORDS64_RECORD_SIZE] == SECTOR_SIZE,
+             "wrong 64-bit geometry sector size");
+      records = ((uint64_t)(uint32_t)status[DEV_GET_RECORDS64_DEVICE_RECORDS_HI] << 32)
+                | (uint32_t)status[DEV_GET_RECORDS64_DEVICE_RECORDS_LO];
+
+      status_count = DEV_GET_RECORDS_COUNT;
       result = device_get_status(device, DEV_GET_RECORDS, status, &status_count);
       ASSERT_RET(result, "getting the VirtIO disk geometry");
       ASSERT(status_count == DEV_GET_RECORDS_COUNT, "wrong geometry size");
       ASSERT(status[DEV_GET_RECORDS_RECORD_SIZE] == SECTOR_SIZE,
              "wrong sector size");
-      if (status[DEV_GET_RECORDS_DEVICE_RECORDS] == READONLY_RECORDS)
+      ASSERT(status[DEV_GET_RECORDS_DEVICE_RECORDS] ==
+             (records <= INT32_MAX ? records : 0), "wrong legacy record count");
+      if (records == READONLY_RECORDS)
         {
           result = device_set_status(device, DEV_FLUSH_CACHE, 0, 0);
           ASSERT(result == D_READ_ONLY, "flush of a read-only VirtIO disk");
@@ -48,18 +64,24 @@ int main(int argc, char *argv[], int envc, char *envp[])
       ASSERT_RET(result, "releasing the VirtIO block disk port");
 
       result = device_open(device_priv(), D_READ | D_WRITE, name, &device);
-      if (status[DEV_GET_RECORDS_DEVICE_RECORDS] == READONLY_RECORDS)
+      if (records == READONLY_RECORDS)
         ASSERT(result == D_READ_ONLY, "write open of a read-only VirtIO disk");
+      else if (records == large_records)
+        {
+          ASSERT(large == MACH_PORT_NULL, "extra large VirtIO disk");
+          ASSERT_RET(result, "opening the large VirtIO disk");
+          large = device;
+        }
       else
         {
-          ASSERT(status[DEV_GET_RECORDS_DEVICE_RECORDS] == WRITABLE_RECORDS,
-                 "wrong VirtIO block disk capacity");
+          ASSERT(records == WRITABLE_RECORDS, "wrong VirtIO block disk capacity");
           ASSERT(writable == MACH_PORT_NULL, "extra writable VirtIO disk");
           ASSERT_RET(result, "opening the writable VirtIO block disk");
           writable = device;
         }
     }
   ASSERT(MACH_PORT_VALID(writable), "missing the writable VirtIO disk");
+  ASSERT(MACH_PORT_VALID(large), "missing the large VirtIO disk");
 
   count = sizeof(sector_data);
   result = device_read_inband(writable, 0, WRITABLE_RECORDS, 1, sector_data,
@@ -98,6 +120,20 @@ int main(int argc, char *argv[], int envc, char *envp[])
          "wrong VirtIO round-trip data");
   result = vm_deallocate(mach_task_self(), (vm_address_t)read_buffer, count);
   ASSERT_RET(result, "releasing the VirtIO read buffer");
+
+  memset((void *)write_buffer, 'L', SECTOR_SIZE);
+  result = device_write(large, 0, large_records - 1,
+                        (io_buf_ptr_t)write_buffer, SECTOR_SIZE, &written);
+  ASSERT_RET(result, "writing at a 64-bit VirtIO record number");
+  ASSERT(written == SECTOR_SIZE, "short 64-bit VirtIO write");
+  count = sizeof(sector_data);
+  result = device_read_inband(large, 0, large_records - 1, 5, sector_data, &count);
+  ASSERT_RET(result, "reading at a 64-bit VirtIO record number");
+  ASSERT(count == 5 && memcmp(sector_data, "LLLLL", count) == 0,
+         "wrong 64-bit VirtIO round-trip data");
+  result = device_close(large);
+  ASSERT_RET(result, "closing the large VirtIO disk");
+
   result = vm_deallocate(mach_task_self(), write_buffer, write_size);
   ASSERT_RET(result, "releasing the VirtIO write buffer");
 

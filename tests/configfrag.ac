@@ -32,13 +32,15 @@ fi]
 AC_CHECK_PROG([USER_MIG], [$ac_miguser], [$ac_miguser])
 
 # Try mig as well if we are not cross-building
-[if test x"$USER_MIG" = x -a x"$host" = x"$build" ; then
+[if test x"$USER_MIG" = x -a x"$host" = x"$build" -a x"$enable_user32" != xyes ; then
     ac_miguser=mig
 ]
     AC_CHECK_PROG([USER_MIG], [$ac_miguser], [$ac_miguser])
 [fi]
 
 AC_ARG_VAR([USER_MIG], [Path to the mig tool for user-space tests])
+AS_IF([test -z "$USER_MIG" && test "x$enable_user32" != xyes],
+  [USER_MIG=$MIG])
 AC_ARG_VAR([USER_CC], [C compiler command for user-space tests])
 AS_IF([test -z "$USER_CC"], [USER_CC=$CC])
 AC_ARG_VAR([USER_CPP], [C preprocessor for user-space tests])

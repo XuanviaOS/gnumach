@@ -7,10 +7,24 @@ or selectively with:
 
     $ make run-hello
 
+For an out-of-tree build with a GNU/Linux cross compiler, configure for
+the GNU Mach target, not the compiler's Linux target. For example:
+
+    $ /path/to/gnumach/configure --host=aarch64-gnu \
+        CC=aarch64-linux-gnu-gcc MIG=/path/to/aarch64-gnu-mig
+
+Use `riscv64-gnu`, `loongarch64-gnu`, or `mips64el-gnu` for the other
+ports (`mips64el-linux-gnuabi64-gcc` is the Linux compiler for MIPS n64).
+Set LD and OBJCOPY explicitly if the compiler does not identify its own
+target tools. When several builds share one source tree, build `make info`
+from one build first; the generated Info files are shared.
+
 The userspace MIG stubs are preprocessed with the test compiler by default,
 so they use its target ABI. Set USER_CC when the tests use a different
 compiler than the kernel, and override USER_CPP if that compiler needs a
-separate preprocessor command.
+separate preprocessor command. If no target-specific MIG is found, the
+tests use the configured kernel MIG. Set USER_MIG explicitly when the test
+userspace uses a different ABI from the kernel (e.g. --enable-user32).
 
 The i386 and x86_64 QEMU tests boot their ISO images through a PC BIOS.
 Install the GRUB i386-pc modules, or point GRUB_MKRESCUE at a separate
@@ -23,9 +37,37 @@ tests a newc archive containing a bootstrap program and a RAM disk. The
 program checks the disk geometry, bounds of device I/O and round-trip data,
 then reads and writes the emulated serial console. This test needs cpio.
 
-On the same boards, `make run-virtio-blk` attaches one writable disk and
-one read-only disk. It tests the disk geometry, read-only opens, device I/O
-bounds and multi-page transfers. The host checks the disk after QEMU exits.
+On the same boards, `make run-virtio-blk` attaches writable, read-only,
+and sparse 2 TiB+ disks. It checks geometry, read-only opens, bounds,
+multi-page transfers, and a write at a record number beyond 32 bits. The
+host checks that writes persisted after QEMU exits.
+
+For SMP on the four direct-boot boards above, configure with
+`--enable-ncpus=4` and run:
+
+    $ MACH_TEST_CPUS=4 make run-smp
+    $ MACH_TEST_CPUS=4 MACH_TEST_DEFAULT_PSET=1 make run-smp
+    $ MACH_TEST_CPUS=4 MACH_TEST_DEFAULT_PSET=1 make check
+
+Repeat with `MACH_TEST_CPUS=1` or `2` to check the same kernel with fewer
+CPUs. The SMP test checks the exact online CPU count. With the default
+boot policy it assigns non-boot CPUs to dedicated processor sets and runs
+a worker on each. With `MACH_TEST_DEFAULT_PSET=1`, the runner passes the
+kernel option `mach-smp=default`, which starts every CPU in the default
+processor set. In this mode the test does not bind workers or reassign
+processors; it checks that the workers collectively execute on every CPU.
+Both modes exercise shared atomics, floating-point context and concurrent
+VM allocation and release.
+
+The emulated SMP platforms are AArch64 virt (EL1, GICv2 and PSCI CPU_ON),
+RISC-V virt (OpenSBI HSM, IPI and RFENCE), LoongArch virt (UEFI and IOCSR
+mailboxes), and MIPS Malta (`MIPS64R2-generic`, non-CPS). AArch64 and
+RISC-V accept up to eight configured CPUs; LoongArch and Malta accept
+up to four. On Malta, set the kernel option `mach-cpus=N` to match QEMU's
+`-smp N` when booting manually; without it only the boot CPU is used.
+The Malta port polls inter-CPU requests via per-CPU timer interrupts
+rather than using hardware IPIs. These tests are not a substitute for
+physical hardware, CPU hotplug, or device interrupt coverage.
 
 Also, you can debug the existing tests, or a new one, by starting on one shell
 

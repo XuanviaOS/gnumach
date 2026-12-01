@@ -26,22 +26,22 @@
 
 void sleeping_thread(void* arg)
 {
-  printf("starting thread %d\n", arg);
+  printf("starting thread %ld\n", (long)arg);
   for (int i=0; i<100; i++)
       msleep(50);
-  printf("stopping thread %d\n", arg);
+  printf("stopping thread %ld\n", (long)arg);
   thread_terminate(mach_thread_self());
   FAILURE("thread_terminate");
 }
 
 void test_many(void)
 {
+  thread_t threads[10];
+
   for (long tid=0; tid<10; tid++)
-    {
-      test_thread_start(mach_task_self(), sleeping_thread, (void*)tid);
-    }
-  // TODO: wait for thread end notifications
-  msleep(6000);
+    threads[tid] = test_thread_start(mach_task_self(), sleeping_thread, (void*)tid);
+  for (unsigned int index = 0; index < sizeof(threads) / sizeof(threads[0]); index++)
+    wait_thread_terminated(threads[index]);
 }
 
 #ifdef __x86_64__
@@ -86,12 +86,12 @@ void test_fsgs_base_thread(void* tid)
 void test_fsgs_base(void)
 {
 #ifdef __x86_64__
-  int err;
+  thread_t threads[10];
+
   for (long tid=0; tid<10; tid++)
-    {
-      test_thread_start(mach_task_self(), test_fsgs_base_thread, (void*)tid);
-    }
-  msleep(1000);  // TODO: wait for threads
+    threads[tid] = test_thread_start(mach_task_self(), test_fsgs_base_thread, (void*)tid);
+  for (unsigned int index = 0; index < sizeof(threads) / sizeof(threads[0]); index++)
+    wait_thread_terminated(threads[index]);
 #endif
 }
 
