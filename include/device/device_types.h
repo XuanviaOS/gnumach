@@ -126,6 +126,13 @@ typedef int		dev_status_data_t[DEV_STATUS_MAX];
 
 #define	DEV_FLUSH_CACHE		2
 
+/* Record count as two unsigned 32-bit words, least significant first.  */
+#define DEV_GET_RECORDS64                       3
+#define DEV_GET_RECORDS64_DEVICE_RECORDS_LO     0
+#define DEV_GET_RECORDS64_DEVICE_RECORDS_HI     1
+#define DEV_GET_RECORDS64_RECORD_SIZE           2
+#define DEV_GET_RECORDS64_COUNT                 3
+
 /*
  * Device error codes
  */

@@ -593,6 +593,14 @@ virtio_blk_getstat(dev_t dev, dev_flavor_t flavor, dev_status_t status,
     break;
   case DEV_GET_RECORDS:
     break;
+  case DEV_GET_RECORDS64:
+    if (*count < DEV_GET_RECORDS64_COUNT)
+      return D_INVALID_SIZE;
+    status[DEV_GET_RECORDS64_DEVICE_RECORDS_LO] = (uint32_t)size;
+    status[DEV_GET_RECORDS64_DEVICE_RECORDS_HI] = (uint32_t)(size >> 32);
+    status[DEV_GET_RECORDS64_RECORD_SIZE] = SECTOR_SIZE;
+    *count = DEV_GET_RECORDS64_COUNT;
+    return D_SUCCESS;
   default:
     return D_INVALID_OPERATION;
   }

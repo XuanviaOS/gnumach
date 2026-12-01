@@ -57,5 +57,7 @@ split queue and requires DMA-coherent devices with direct bus addressing.
 Read-write disks must advertise VirtIO flush. Each Mach write completes
 after the device flushes the written sectors. Clients can also issue a
 DEV_FLUSH_CACHE device set-status request with an empty status array.
+Clients can query the full disk record count with DEV_GET_RECORDS64,
+including on disks too large to describe using DEV_GET_RECORDS.
 The PCI transport probes bus 0
 and assigns unconfigured BARs in the board's PCI memory aperture.

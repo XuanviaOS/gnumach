@@ -62,20 +62,33 @@ int ramdisk_getstat(dev_t dev, dev_flavor_t flavor, dev_status_t status,
 		mach_msg_type_number_t *status_count)
 {
 	vm_size_t size = ramdisk[dev].size;
-	vm_size_t records = size / RAMDISK_BLOCKSZ;
+	uint64_t records = size / RAMDISK_BLOCKSZ;
 
 	switch(flavor) {
 		case DEV_GET_SIZE:
+			if (*status_count < DEV_GET_SIZE_COUNT)
+				return D_INVALID_SIZE;
 			status[DEV_GET_SIZE_DEVICE_SIZE] = size <= INT32_MAX ? size : 0;
 			status[DEV_GET_SIZE_RECORD_SIZE] = RAMDISK_BLOCKSZ;
 			*status_count = DEV_GET_SIZE_COUNT;
 			return D_SUCCESS;
 
 		case DEV_GET_RECORDS:
+			if (*status_count < DEV_GET_RECORDS_COUNT)
+				return D_INVALID_SIZE;
 			status[DEV_GET_RECORDS_DEVICE_RECORDS]
 					= records <= INT32_MAX ? records : 0;
 			status[DEV_GET_RECORDS_RECORD_SIZE] = RAMDISK_BLOCKSZ;
 			*status_count = DEV_GET_RECORDS_COUNT;
+			return D_SUCCESS;
+
+		case DEV_GET_RECORDS64:
+			if (*status_count < DEV_GET_RECORDS64_COUNT)
+				return D_INVALID_SIZE;
+			status[DEV_GET_RECORDS64_DEVICE_RECORDS_LO] = (uint32_t)records;
+			status[DEV_GET_RECORDS64_DEVICE_RECORDS_HI] = records >> 32;
+			status[DEV_GET_RECORDS64_RECORD_SIZE] = RAMDISK_BLOCKSZ;
+			*status_count = DEV_GET_RECORDS64_COUNT;
 			return D_SUCCESS;
 	}
 	return D_INVALID_OPERATION;
