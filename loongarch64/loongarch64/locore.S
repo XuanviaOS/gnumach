@@ -30,7 +30,11 @@ ENTRY(Thread_continue)
 END(Thread_continue)
 
 ENTRY(call_continuation)
+#if NCPUS > 1
+  csrrd $t0, CSR_PERCPU
+#else
   la.local $t0, percpu_array
+#endif
   ld.d $t0, $t0, PC_ACTIVE_STACK
   li.d $t1, STACK_CONTEXT_OFFSET
   add.d $sp, $t0, $t1
@@ -38,6 +42,32 @@ ENTRY(call_continuation)
   move $ra, $zero
   jr $a0
 END(call_continuation)
+
+#if NCPUS > 1
+ENTRY(switch_to_shutdown_context)
+  li.d $t0, CRMD_IE
+  csrxchg $zero, $t0, CSR_CRMD
+  ld.d $t0, $a0, TH_KERNEL_STACK
+  li.d $t1, STACK_CONTEXT_OFFSET
+  add.d $t0, $t0, $t1
+  st.d $ra, $t0, 0
+  st.d $sp, $t0, 8
+  .set shutdown_offset, 16
+  .irp reg, s0,s1,s2,s3,s4,s5,s6,s7,s8,fp
+  st.d $\reg, $t0, shutdown_offset
+  .set shutdown_offset, shutdown_offset + 8
+  .endr
+  st.d $zero, $a0, TH_SWAP_FUNC
+  move $s0, $a1
+  move $s1, $a2
+  csrrd $t0, CSR_PERCPU
+  ld.d $sp, $t0, PC_SHUTDOWN_STACK
+  bl thread_dispatch
+  move $a0, $s1
+  jirl $ra, $s0, 0
+  break 0
+END(switch_to_shutdown_context)
+#endif
 
   .balign 4096
 ENTRY(loongarch_tlb_refill)

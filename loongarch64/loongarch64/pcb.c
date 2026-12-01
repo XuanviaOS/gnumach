@@ -11,7 +11,6 @@
 #include <vm/pmap.h>
 
 static struct kmem_cache pcb_cache;
-static thread_t fpu_owner;
 
 extern thread_t loongarch_switch_context(struct loongarch64_kernel_state *,
                                     struct loongarch64_kernel_state *, thread_t);
@@ -20,13 +19,14 @@ void
 loongarch_fpu_acquire(thread_t thread)
 {
   spl_t spl = splsched();
+  thread_t owner = percpu_get(thread_t, fpu_owner);
 
   csr_change(CSR_EUEN, EUEN_FPE, EUEN_FPE);
-  if (thread != fpu_owner) {
-    if (fpu_owner != THREAD_NULL)
-      loongarch_fpu_save(&fpu_owner->pcb->fp);
+  if (thread != owner) {
+    if (owner != THREAD_NULL)
+      loongarch_fpu_save(&owner->pcb->fp);
     loongarch_fpu_load(&thread->pcb->fp);
-    fpu_owner = thread;
+    percpu_assign(fpu_owner, thread);
   }
   splx(spl);
 }
@@ -36,8 +36,8 @@ loongarch_fpu_invalidate(thread_t thread)
 {
   spl_t spl = splsched();
 
-  if (fpu_owner == thread) {
-    fpu_owner = THREAD_NULL;
+  if (percpu_get(thread_t, fpu_owner) == thread) {
+    percpu_assign(fpu_owner, THREAD_NULL);
     csr_change(CSR_EUEN, EUEN_FPE, 0);
   }
   splx(spl);
@@ -114,8 +114,19 @@ activate_thread(thread_t old, thread_t new)
 {
   if (old == THREAD_NULL || old->task != new->task)
     pmap_activate(vm_map_pmap(new->task->map), new, cpu_number());
-  if (loongarch_has_double_float)
-    csr_change(CSR_EUEN, EUEN_FPE, new == fpu_owner ? EUEN_FPE : 0);
+  if (loongarch_has_double_float) {
+    thread_t owner = percpu_get(thread_t, fpu_owner);
+
+#if NCPUS > 1
+    if (owner == old && old != THREAD_NULL && old != new) {
+      csr_change(CSR_EUEN, EUEN_FPE, EUEN_FPE);
+      loongarch_fpu_save(&old->pcb->fp);
+      percpu_assign(fpu_owner, THREAD_NULL);
+      owner = THREAD_NULL;
+    }
+#endif
+    csr_change(CSR_EUEN, EUEN_FPE, new == owner ? EUEN_FPE : 0);
+  }
   percpu_assign(active_thread, new);
   percpu_assign(active_stack, new->kernel_stack);
 }
@@ -186,7 +197,7 @@ thread_getstatus(thread_t thread, int flavor, thread_state_t state,
     if (!loongarch_has_double_float || *count < LOONGARCH64_FLOAT_STATE_COUNT)
       return KERN_INVALID_ARGUMENT;
     spl = splsched();
-    if (fpu_owner == thread) {
+    if (percpu_get(thread_t, fpu_owner) == thread) {
       unsigned long euen = csr_change(CSR_EUEN, EUEN_FPE, EUEN_FPE);
 
       loongarch_fpu_save(&thread->pcb->fp);

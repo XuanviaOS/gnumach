@@ -98,10 +98,17 @@ loongarch_trap(struct loongarch64_trap_frame *frame, unsigned long estat,
     *USER_REGS(current_thread()) = frame->user;
 
   if (cause == 0) {
-    if ((estat & (1 << 11)) == 0)
+    unsigned long pending = estat & csr_read(CSR_ECFG);
+
+#if NCPUS > 1
+    if (pending & LOONGARCH_IPI_IRQ)
+      loongarch_ipi_interrupt();
+#endif
+    if (!(pending & (LOONGARCH_TIMER_IRQ | LOONGARCH_IPI_IRQ)))
       panic("Unexpected LoongArch interrupt %#lx", estat);
-    loongarch_timer_interrupt(user, frame->user.pc,
-                          (frame->status & PRMD_PIE) != 0);
+    if (pending & LOONGARCH_TIMER_IRQ)
+      loongarch_timer_interrupt(user, frame->user.pc,
+                                (frame->status & PRMD_PIE) != 0);
     if (user)
       thread_exception_return();
     return;

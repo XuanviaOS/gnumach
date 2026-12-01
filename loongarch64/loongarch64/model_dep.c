@@ -6,11 +6,15 @@
 #include <kern/debug.h>
 #include <kern/mach_clock.h>
 #include <kern/printf.h>
+#include <kern/smp.h>
+#include <kern/startup.h>
 #include <loongarch64/locore.h>
 #include <loongarch64/loose_ends.h>
 #include <loongarch64/mach_param.h>
 #include <loongarch64/model_dep.h>
+#include <loongarch64/mp_desc.h>
 #include <loongarch64/percpu.h>
+#include <loongarch64/smp.h>
 #include <loongarch64/spl.h>
 #include <mach/machine.h>
 #include <vm/pmap.h>
@@ -23,7 +27,6 @@
 #define EFI_SYSTEM_TABLE_SIGNATURE 0x5453595320494249ULL
 #define TCFG_ENABLE 1
 #define TCFG_PERIODIC 2
-#define TIMER_IRQ (1 << 11)
 
 struct efi_system_table {
   uint64_t signature;
@@ -59,7 +62,203 @@ static const uint8_t initrd_guid[16] = {
 const char *kernel_cmdline = "";
 int spl_init;
 static uint64_t timebase_frequency;
-static uint64_t last_tick;
+
+#if NCPUS > 1
+#define IOCSR_IPI_STATUS 0x1000
+#define IOCSR_IPI_ENABLE 0x1004
+#define IOCSR_IPI_CLEAR 0x100c
+#define IOCSR_IPI_SEND 0x1040
+#define IOCSR_MAILBOX_SEND 0x1048
+#define IPI_BOOT 0
+#define IPI_AST 1
+#define IPI_TLB 2
+
+static unsigned int hardware_ids[NCPUS];
+static unsigned int tlb_generation;
+static char shutdown_stacks[NCPUS][KERNEL_STACK_SIZE] __attribute__((aligned(16)));
+extern void loongarch_secondary_entry(void);
+
+static void
+iocsr_write32(unsigned int reg, uint32_t value)
+{
+  asm volatile("iocsrwr.w %0, %1" :: "r"(value), "r"(reg) : "memory");
+}
+
+static uint32_t
+iocsr_read32(unsigned int reg)
+{
+  uint32_t value;
+
+  asm volatile("iocsrrd.w %0, %1" : "=r"(value) : "r"(reg) : "memory");
+  return value;
+}
+
+static void
+send_ipi(unsigned int slot, unsigned int vector)
+{
+  iocsr_write32(IOCSR_IPI_SEND, (1U << 31) | (hardware_ids[slot] << 16) | vector);
+}
+
+static void
+send_mailbox(unsigned int slot, unsigned int box, uint64_t data)
+{
+  uint64_t routing = (1UL << 31) | (hardware_ids[slot] << 16) | (box << 3);
+
+  asm volatile("iocsrwr.d %0, %1" :: "r"(routing | 4 | (data & (UINT64_MAX << 32))),
+                "r"(IOCSR_MAILBOX_SEND) : "memory");
+  asm volatile("iocsrwr.d %0, %1" :: "r"(routing | (data << 32)),
+                "r"(IOCSR_MAILBOX_SEND) : "memory");
+}
+
+static void
+loongarch_discover_cpus(void)
+{
+  struct dtb_node cpus = dtb_node_by_path("/cpus");
+  struct dtb_node node;
+  unsigned int count = 1;
+
+  hardware_ids[0] = csr_read(CSR_CPUID) & 0x3ff;
+  __atomic_store_n(percpu_ptr(unsigned int, tlb_online), 1, __ATOMIC_RELEASE);
+  percpu_assign(shutdown_stack, (uintptr_t)shutdown_stacks[0] + KERNEL_STACK_SIZE);
+  if (DTB_IS_SENTINEL(cpus))
+    return;
+
+  dtb_for_each_child(cpus, node) {
+    struct dtb_prop type = dtb_node_find_prop(&node, "device_type");
+    struct dtb_prop reg = dtb_node_find_prop(&node, "reg");
+    struct dtb_prop status = dtb_node_find_prop(&node, "status");
+    unsigned int slot;
+    vm_size_t offset = 0;
+    uint64_t id;
+
+    if (DTB_IS_SENTINEL(type) || type.length != sizeof("cpu") ||
+        memcmp(type.data, "cpu", sizeof("cpu")) != 0 ||
+        node.address_cells != 1 || DTB_IS_SENTINEL(reg) || reg.length != 4 ||
+        (!DTB_IS_SENTINEL(status) && (status.length != sizeof("okay") ||
+         memcmp(status.data, "okay", sizeof("okay")) != 0)))
+      continue;
+    id = dtb_prop_read_cells(&reg, node.address_cells, &offset);
+    if (id > 0x3ff)
+      continue;
+    for (slot = 0; slot < count && hardware_ids[slot] != id; slot++)
+      ;
+    if (slot < count)
+      continue;
+    hardware_ids[count] = id;
+    machine_slot[count].is_cpu = TRUE;
+    machine_slot[count].cpu_type = CPU_TYPE_LOONGARCH64;
+    if (++count == NCPUS)
+      break;
+  }
+  smp_set_numcpus(count);
+}
+
+void __attribute__((noreturn))
+loongarch_secondary_main(unsigned long slot)
+{
+  init_percpu(slot);
+  percpu_assign(shutdown_stack, (uintptr_t)shutdown_stacks[slot] + KERNEL_STACK_SIZE);
+  csr_write(CSR_EENTRY, (vm_offset_t)loongarch_trap_entry);
+  csr_write(CSR_TLBRENTRY, (vm_offset_t)loongarch_tlb_refill - DIRECT_MAP_VA_BASE);
+  loongarch_tlb_init(kvtophys((vm_offset_t)kernel_pmap->root_table));
+  iocsr_write32(IOCSR_IPI_CLEAR, ~0U);
+  __atomic_store_n(percpu_ptr(unsigned int, tlb_online), 1, __ATOMIC_RELEASE);
+  cpu_launch_first_thread(THREAD_NULL);
+}
+
+void
+start_other_cpus(void)
+{
+  for (unsigned int slot = 1; slot < smp_get_numcpus(); slot++) {
+    processor_t processor = cpu_to_processor(slot);
+    uint32_t started = hpclock_read_counter();
+
+    send_mailbox(slot, 1, (uintptr_t)shutdown_stacks[slot] + KERNEL_STACK_SIZE);
+    send_mailbox(slot, 2, slot);
+    send_mailbox(slot, 0, kvtophys((vm_offset_t)loongarch_secondary_entry));
+    asm volatile("dbar 0" ::: "memory");
+    send_ipi(slot, IPI_BOOT);
+    for (;;) {
+      spl_t spl = splsched();
+      boolean_t running;
+
+      processor_lock(processor);
+      running = machine_slot[slot].running;
+      processor_unlock(processor);
+      splx(spl);
+      if (running)
+        break;
+      if (hpclock_ticks_to_nsec(hpclock_read_counter() - started) >= 1000000000ULL)
+        panic("LoongArch CPU %u did not start", hardware_ids[slot]);
+      cpu_pause();
+    }
+  }
+}
+
+void
+init_ast_check(const processor_t processor)
+{
+  iocsr_write32(IOCSR_IPI_ENABLE, (1U << IPI_AST) | (1U << IPI_TLB));
+  csr_change(CSR_ECFG, LOONGARCH_IPI_IRQ, LOONGARCH_IPI_IRQ);
+}
+
+void
+cause_ast_check(const processor_t processor)
+{
+  asm volatile("dbar 0" ::: "memory");
+  send_ipi(processor->slot_num, IPI_AST);
+}
+
+kern_return_t
+cpu_control(int cpu, const int *info, unsigned int count)
+{
+  return KERN_FAILURE;
+}
+
+void
+loongarch_poll_tlb(void)
+{
+  struct percpu *cpu = _my_percpu();
+  unsigned int request;
+
+  if (cpu == NULL)
+    return;
+  request = __atomic_load_n(&cpu->tlb_request, __ATOMIC_ACQUIRE);
+  if (__atomic_load_n(&cpu->tlb_ack, __ATOMIC_RELAXED) != request) {
+    loongarch_tlb_flush();
+    __atomic_store_n(&cpu->tlb_ack, request, __ATOMIC_RELEASE);
+  }
+}
+
+void
+loongarch_ipi_interrupt(void)
+{
+  uint32_t pending = iocsr_read32(IOCSR_IPI_STATUS);
+
+  iocsr_write32(IOCSR_IPI_CLEAR, pending);
+  loongarch_poll_tlb();
+  if (pending & (1U << IPI_AST))
+    ast_check();
+}
+
+void
+loongarch_tlb_shootdown(void)
+{
+  unsigned int generation = ++tlb_generation;
+  unsigned int current = cpu_number();
+
+  for (unsigned int slot = 0; slot < smp_get_numcpus(); slot++) {
+    struct percpu *cpu = &percpu_array[slot];
+
+    if (slot != current && __atomic_load_n(&cpu->tlb_online, __ATOMIC_ACQUIRE)) {
+      __atomic_store_n(&cpu->tlb_request, generation, __ATOMIC_RELEASE);
+      send_ipi(slot, IPI_TLB);
+      while (__atomic_load_n(&cpu->tlb_ack, __ATOMIC_ACQUIRE) != generation)
+        cpu_pause();
+    }
+  }
+}
+#endif
 
 static void __attribute__((noreturn))
 boot_error(const char *message)
@@ -139,6 +338,9 @@ loongarch_boot(unsigned long efi_boot, phys_addr_t args, phys_addr_t systab)
   init_percpu(0);
   machine_slot[0].is_cpu = TRUE;
   machine_slot[0].cpu_type = CPU_TYPE_LOONGARCH64;
+#if NCPUS > 1
+  loongarch_discover_cpus();
+#endif
   if (efi_boot)
     kernel_cmdline = (const void *)phystokv(args);
 }
@@ -218,19 +420,19 @@ hpclock_ticks_to_nsec(uint32_t ticks)
 void
 startrtclock(void)
 {
-  last_tick = read_counter();
+  percpu_assign(last_tick, read_counter());
   csr_write(CSR_TCFG, (timebase_frequency / HZ & ~3UL) | TCFG_ENABLE | TCFG_PERIODIC);
-  csr_write(CSR_ECFG, TIMER_IRQ);
+  csr_change(CSR_ECFG, LOONGARCH_TIMER_IRQ, LOONGARCH_TIMER_IRQ);
 }
 
 void
 loongarch_timer_interrupt(boolean_t user, vm_offset_t pc, boolean_t basepri)
 {
   uint64_t now = read_counter();
-  uint64_t elapsed = now - last_tick;
+  uint64_t elapsed = now - percpu_get(uint64_t, last_tick);
 
   csr_write(CSR_TICLR, 1);
-  last_tick = now;
+  percpu_assign(last_tick, now);
   clock_interrupt(elapsed * 1000000 / timebase_frequency, user, basepri, pc);
 }
 
@@ -260,6 +462,9 @@ void
 halt_cpu(void)
 {
   splhigh();
+#if NCPUS > 1
+  loongarch_pmap_offline();
+#endif
   for (;;)
     machine_idle(0);
 }

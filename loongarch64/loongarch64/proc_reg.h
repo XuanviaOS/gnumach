@@ -17,9 +17,11 @@
 #define CSR_PWCL 0x1c
 #define CSR_PWCH 0x1d
 #define CSR_STLBPS 0x1e
+#define CSR_CPUID 0x20
 #define CSR_USER_SP 0x30
 #define CSR_KERNEL_SP 0x31
 #define CSR_TRAP_SAVE 0x32
+#define CSR_PERCPU 0x33
 #define CSR_TCFG 0x41
 #define CSR_TICLR 0x44
 #define CSR_TLBRENTRY 0x88
@@ -39,6 +41,8 @@
 #define CPUCFG2_FP 1
 #define CPUCFG2_FPDP 4
 #define FCSR_WRITABLE 0x1f1f031fUL
+#define LOONGARCH_TIMER_IRQ (1 << 11)
+#define LOONGARCH_IPI_IRQ (1 << 12)
 
 #ifndef __ASSEMBLER__
 #define csr_read(reg) ({ \

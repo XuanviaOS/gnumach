@@ -21,6 +21,8 @@
 #include <kern/bootstrap.h>
 #include <kern/debug.h>
 #include <kern/slab.h>
+#include <loongarch64/model_dep.h>
+#include <loongarch64/percpu.h>
 #include <loongarch64/spl.h>
 #include <mach/vm_prot.h>
 #include <loongarch64/proc_reg.h>
@@ -33,6 +35,7 @@ typedef void (*pmap_leaf_fn)(vm_offset_t va, pt_entry_t *pte,
 
 static struct pmap kernel_pmap_store;
 pmap_t kernel_pmap;
+decl_simple_lock_data(static,pmap_lock);
 
 vm_offset_t kernel_virtual_start;
 vm_offset_t kernel_virtual_end;
@@ -92,6 +95,45 @@ typedef enum {
 	PAGE_GRAB
 } pmap_create_flag_t;
 
+static spl_t
+pmap_lock_acquire(void)
+{
+	spl_t spl = splvm();
+
+	simple_lock(&pmap_lock);
+	return spl;
+}
+
+static void
+pmap_lock_release(spl_t spl)
+{
+	simple_unlock(&pmap_lock);
+	splx(spl);
+}
+
+#if NCPUS > 1
+void
+loongarch_pmap_offline(void)
+{
+	spl_t spl;
+
+	if (_my_percpu() == NULL)
+		return;
+	spl = pmap_lock_acquire();
+	__atomic_store_n(percpu_ptr(unsigned int, tlb_online), 0, __ATOMIC_RELEASE);
+	pmap_lock_release(spl);
+}
+#endif
+
+static void
+pmap_flush(void)
+{
+	loongarch_tlb_flush();
+#if NCPUS > 1
+	loongarch_tlb_shootdown();
+#endif
+}
+
 static void
 pmap_create_table_and_link(pmap_create_flag_t create, pt_entry_t *entry)
 {
@@ -103,19 +145,27 @@ pmap_create_table_and_link(pmap_create_flag_t create, pt_entry_t *entry)
 
 	/* Create page table */
 	if (create == PAGE_GRAB) {
+		simple_unlock(&pmap_lock);
 		page = vm_page_alloc_pa(0, VM_PAGE_SEL_DIRECTMAP, VM_PT_TABLE);
 		simple_unlock(&vm_page_queue_free_lock);
 		if (page == VM_PAGE_NULL)
 			panic("pmap: cannot allocate page table");
 		pa = page->phys_addr;
-	}
-	else
+		memset((void *)phystokv(pa), 0, PAGE_SIZE);
+		simple_lock(&pmap_lock);
+		if (*entry != 0) {
+			simple_unlock(&pmap_lock);
+			vm_page_free_pa(page, 0);
+			simple_lock(&pmap_lock);
+			return;
+		}
+	} else {
 		pa = vm_page_bootalloc(PAGE_SIZE);
-
-	memset((void *) phystokv(pa), 0, PAGE_SIZE);
+		memset((void *)phystokv(pa), 0, PAGE_SIZE);
+	}
 
 	/* Link the table into entry */
-	*entry = pa;
+	__atomic_store_n(entry, pa, __ATOMIC_RELEASE);
 }
 
 /*
@@ -310,6 +360,24 @@ pmap_reserve_boot_memory(void)
 	}
 }
 
+#if NCPUS == 1
+static
+#endif
+void
+loongarch_tlb_init(phys_addr_t root)
+{
+	csr_write(CSR_PWCL, 12 | (9 << 5) | (21 << 10) | (9 << 15) |
+	          (30 << 20) | (9 << 25));
+	csr_write(CSR_PWCH, 0);
+	csr_write(CSR_TLBIDX, PAGE_SHIFT << 24);
+	csr_write(CSR_STLBPS, PAGE_SHIFT);
+	csr_write(CSR_TLBREHI, PAGE_SHIFT);
+	csr_write(CSR_ASID, 0);
+	csr_write(CSR_PGDL, root);
+	csr_write(CSR_PGDH, root);
+	loongarch_tlb_flush();
+}
+
 void
 pmap_bootstrap(void)
 {
@@ -322,17 +390,7 @@ pmap_bootstrap(void)
 	memset(kernel_pmap->root_table, 0, PAGE_SIZE);
 	kernel_virtual_start = VM_MIN_KERNEL_ADDRESS;
 	kernel_virtual_end = VM_MAX_KERNEL_ADDRESS;
-
-	csr_write(CSR_PWCL, 12 | (9 << 5) | (21 << 10) | (9 << 15) |
-	          (30 << 20) | (9 << 25));
-	csr_write(CSR_PWCH, 0);
-	csr_write(CSR_TLBIDX, PAGE_SHIFT << 24);
-	csr_write(CSR_STLBPS, PAGE_SHIFT);
-	csr_write(CSR_TLBREHI, PAGE_SHIFT);
-	csr_write(CSR_ASID, 0);
-	csr_write(CSR_PGDL, root);
-	csr_write(CSR_PGDH, root);
-	loongarch_tlb_flush();
+	loongarch_tlb_init(root);
 	vm_page_load_heap(VM_PAGE_SEG_DIRECTMAP, heap_start, heap_end);
 }
 
@@ -409,9 +467,9 @@ pmap_destroy(pmap_t pmap)
 
 	if (pmap == PMAP_NULL || pmap == kernel_pmap)
 		return;
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	references = --pmap->ref_count;
-	splx(spl);
+	pmap_lock_release(spl);
 	if (references != 0)
 		return;
 	assert(pmap->stats.resident_count == 0);
@@ -423,10 +481,10 @@ void
 pmap_reference(pmap_t pmap)
 {
 	if (pmap != PMAP_NULL && pmap != kernel_pmap) {
-		spl_t spl = splvm();
+		spl_t spl = pmap_lock_acquire();
 
 		pmap->ref_count++;
-		splx(spl);
+		pmap_lock_release(spl);
 	}
 }
 
@@ -439,7 +497,18 @@ pv_lookup(phys_addr_t pa)
 }
 
 static void
-pmap_remove_pte(pmap_t pmap, pt_entry_t *pte)
+pv_free_list(struct pv_entry *entries)
+{
+	while (entries != NULL) {
+		struct pv_entry *next = entries->next;
+
+		kmem_cache_free(&pv_cache, (vm_offset_t)entries);
+		entries = next;
+	}
+}
+
+static void
+pmap_remove_pte(pmap_t pmap, pt_entry_t *pte, struct pv_entry **released)
 {
 	pt_entry_t old = *pte;
 
@@ -464,8 +533,10 @@ pmap_remove_pte(pmap_t pmap, pt_entry_t *pte)
 			next = *link;
 			*link = next->next;
 		}
-		if (next != NULL)
-			kmem_cache_free(&pv_cache, (vm_offset_t)next);
+		if (next != NULL) {
+			next->next = *released;
+			*released = next;
+		}
 	}
 	pmap->stats.resident_count--;
 	if (old & LOONGARCH_PTE_WIRED)
@@ -505,19 +576,19 @@ pmap_fault_fixup(pmap_t pmap, vm_offset_t va, vm_prot_t prot)
 	pt_entry_t *pte;
 	pt_entry_t access;
 	boolean_t handled = FALSE;
-	spl_t spl = splvm();
+	spl_t spl = pmap_lock_acquire();
 
 	pte = pmap_get_leaf(pmap, trunc_page(va), NO_CREATE);
 	access = pmap_prot_flags(prot);
 	pt_entry_t missing = LOONGARCH_PTE_A |
 	                     ((prot & VM_PROT_WRITE) ? LOONGARCH_PTE_D : 0);
 	if (pte != NULL && (*pte & LOONGARCH_PTE_V) &&
-	    (*pte & access) == access && (*pte & missing) != missing) {
+	    (*pte & access) == access && (NCPUS > 1 || (*pte & missing) != missing)) {
 		*pte |= missing;
 		loongarch_tlb_flush_addr(va);
 		handled = TRUE;
 	}
-	splx(spl);
+	pmap_lock_release(spl);
 	return handled;
 }
 
@@ -527,7 +598,7 @@ pmap_enter(pmap_t pmap, vm_offset_t va, phys_addr_t pa,
 {
 	pt_entry_t *pte, flags, history = 0;
 	struct pv_head *head;
-	struct pv_entry *extra = NULL;
+	struct pv_entry *extra = NULL, *released = NULL;
 	spl_t spl;
 
 	if (pmap == PMAP_NULL)
@@ -544,7 +615,7 @@ pmap_enter(pmap_t pmap, vm_offset_t va, phys_addr_t pa,
 		flags |= LOONGARCH_PTE_WIRED;
 
 	head = pv_lookup(pa);
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	for (;;) {
 		pte = pmap_get_leaf(pmap, va, vm_page_ready() ? PAGE_GRAB : BOOT_ALLOC);
 		if ((*pte & LOONGARCH_PTE_V) && pte_to_pa(*pte) == pa) {
@@ -555,13 +626,13 @@ pmap_enter(pmap_t pmap, vm_offset_t va, phys_addr_t pa,
 		}
 		if (head == NULL || head->first.pte == NULL || extra != NULL)
 			break;
-		splx(spl);
+		pmap_lock_release(spl);
 		extra = (struct pv_entry *)kmem_cache_alloc(&pv_cache);
 		if (extra == NULL)
 			panic("pmap_enter: no memory for reverse mapping");
-		spl = splvm();
+		spl = pmap_lock_acquire();
 	}
-	pmap_remove_pte(pmap, pte);
+	pmap_remove_pte(pmap, pte, &released);
 	if (head != NULL) {
 		if (head->first.pte == NULL)
 			head->first = (struct pv_entry){ pte, pmap, NULL };
@@ -584,19 +655,21 @@ install:
 	if (pmap == kernel_pmap)
 		history |= LOONGARCH_PTE_A | LOONGARCH_PTE_D;
 	*pte = pmap_access_flags(pa_to_pte(pa) | flags | history);
-	loongarch_tlb_flush_addr(va);
-	splx(spl);
+	pmap_flush();
+	pmap_lock_release(spl);
+	pv_free_list(released);
 	if (extra != NULL)
 		kmem_cache_free(&pv_cache, (vm_offset_t)extra);
 }
 
 static void
-pmap_reduce_pte(pmap_t pmap, pt_entry_t *pte, pt_entry_t keep)
+pmap_reduce_pte(pmap_t pmap, pt_entry_t *pte, pt_entry_t keep,
+		struct pv_entry **released)
 {
 	pt_entry_t access = *pte & LOONGARCH_PTE_ACCESS & keep;
 
 	if (access == 0)
-		pmap_remove_pte(pmap, pte);
+		pmap_remove_pte(pmap, pte, released);
 	else
 		*pte = pmap_access_flags((*pte & ~(LOONGARCH_PTE_ACCESS |
 		                         LOONGARCH_PTE_NR | LOONGARCH_PTE_NX)) | access);
@@ -607,11 +680,12 @@ pmap_reduce_range(pmap_t pmap, vm_offset_t start, vm_offset_t end,
 		  pt_entry_t keep)
 {
 	vm_offset_t addr = start;
+	struct pv_entry *released = NULL;
 	spl_t spl;
 
 	if (pmap == PMAP_NULL || start >= end)
 		return;
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	while (addr < end) {
 		pt_entry_t entry = pmap->root_table[lin2vpn2(addr)];
 		pt_entry_t *table;
@@ -627,11 +701,12 @@ pmap_reduce_range(pmap_t pmap, vm_offset_t start, vm_offset_t end,
 			continue;
 		}
 		table = (pt_entry_t *)phystokv(pte_to_pa(entry));
-		pmap_reduce_pte(pmap, &table[lin2vpn0(addr)], keep);
+		pmap_reduce_pte(pmap, &table[lin2vpn0(addr)], keep, &released);
 		addr += PAGE_SIZE;
 	}
-	loongarch_tlb_flush();
-	splx(spl);
+	pmap_flush();
+	pmap_lock_release(spl);
+	pv_free_list(released);
 }
 
 void
@@ -651,15 +726,16 @@ void
 pmap_page_protect(phys_addr_t pa, vm_prot_t prot)
 {
 	struct pv_head *head = pv_lookup(pa);
+	struct pv_entry *released = NULL;
 	pt_entry_t keep = pmap_prot_flags(prot);
 	spl_t spl;
 
 	if (head == NULL || keep == LOONGARCH_PTE_ACCESS)
 		return;
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	if (keep == 0) {
 		while (head->first.pte != NULL)
-			pmap_remove_pte(head->first.pmap, head->first.pte);
+			pmap_remove_pte(head->first.pmap, head->first.pte, &released);
 	} else {
 		struct pv_entry *entry = &head->first;
 
@@ -667,16 +743,17 @@ pmap_page_protect(phys_addr_t pa, vm_prot_t prot)
 			if ((*entry->pte & keep) == 0) {
 				pt_entry_t *removed = entry->pte;
 
-				pmap_remove_pte(entry->pmap, removed);
+				pmap_remove_pte(entry->pmap, removed, &released);
 				entry = &head->first;
 			} else {
-				pmap_reduce_pte(entry->pmap, entry->pte, keep);
+				pmap_reduce_pte(entry->pmap, entry->pte, keep, &released);
 				entry = entry->next;
 			}
 		}
 	}
-	loongarch_tlb_flush();
-	splx(spl);
+	pmap_flush();
+	pmap_lock_release(spl);
+	pv_free_list(released);
 }
 
 void
@@ -687,7 +764,7 @@ pmap_change_wiring(pmap_t pmap, vm_offset_t va, boolean_t wired)
 
 	if (pmap == PMAP_NULL)
 		return;
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	pte = pmap_get_leaf(pmap, va,
 			    NO_CREATE);
 	assert(pte != NULL && (*pte & LOONGARCH_PTE_V));
@@ -695,7 +772,7 @@ pmap_change_wiring(pmap_t pmap, vm_offset_t va, boolean_t wired)
 		*pte ^= LOONGARCH_PTE_WIRED;
 		pmap->stats.wired_count += wired ? 1 : -1;
 	}
-	splx(spl);
+	pmap_lock_release(spl);
 }
 
 phys_addr_t
@@ -710,11 +787,11 @@ pmap_extract(pmap_t pmap, vm_offset_t va)
 	if (pmap == kernel_pmap && va >= DIRECT_MAP_VA_BASE &&
 	    va - DIRECT_MAP_VA_BASE < VM_PAGE_DIRECTMAP_LIMIT)
 		return va - DIRECT_MAP_VA_BASE;
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	pte = pmap_get_leaf(pmap, trunc_page(va), NO_CREATE);
 	if (pte != NULL && (*pte & LOONGARCH_PTE_V))
 		pa = pte_to_pa(*pte) + (va & PAGE_MASK);
-	splx(spl);
+	pmap_lock_release(spl);
 	return pa;
 }
 
@@ -805,14 +882,14 @@ pmap_map_bd(vm_offset_t virt, phys_addr_t start, phys_addr_t end,
 	arg.virt_start = virt;
 	arg.phys_start = start;
 	arg.flags = pmap_access_flags(flags);
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	pmap_walk_range(kernel_pmap, virt, (end - start) + virt,
 			vm_page_ready() ? PAGE_GRAB : BOOT_ALLOC,
 			pmap_map_bd_walk, &arg);
 
 	/* Flush hardware VMA cache, as we just updated it. */
-	loongarch_tlb_flush();
-	splx(spl);
+	pmap_flush();
+	pmap_lock_release(spl);
 	return virt + (end - start);
 }
 
@@ -826,7 +903,7 @@ pmap_page_history(phys_addr_t pa, pt_entry_t mask, boolean_t clear)
 
 	if (head == NULL)
 		return FALSE;
-	spl = splvm();
+	spl = pmap_lock_acquire();
 	history = head->history;
 	if (clear)
 		head->history &= ~mask;
@@ -836,8 +913,8 @@ pmap_page_history(phys_addr_t pa, pt_entry_t mask, boolean_t clear)
 			*entry->pte &= ~mask;
 	}
 	if (clear)
-		loongarch_tlb_flush();
-	splx(spl);
+		pmap_flush();
+	pmap_lock_release(spl);
 	return (history & mask) != 0;
 }
 

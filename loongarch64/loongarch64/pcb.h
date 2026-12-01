@@ -64,4 +64,10 @@ extern void stack_attach(
 
 extern vm_offset_t stack_detach(thread_t thread);
 
+#if NCPUS > 1
+extern void switch_to_shutdown_context(thread_t thread,
+                                       void (*routine)(processor_t),
+                                       processor_t processor);
+#endif
+
 #endif /* _LOONGARCH64_PCB_ */

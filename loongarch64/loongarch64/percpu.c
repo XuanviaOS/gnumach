@@ -22,5 +22,17 @@ struct percpu percpu_array[NCPUS];
 
 void init_percpu(int cpu)
 {
+#if NCPUS > 1
+	percpu_array[cpu].slot = cpu;
+	csr_write(CSR_PERCPU, (vm_offset_t)&percpu_array[cpu]);
+#else
 	assert(cpu == 0);
+#endif
 }
+
+#if NCPUS > 1
+int cpu_number(void)
+{
+	return percpu_get(unsigned int, slot);
+}
+#endif

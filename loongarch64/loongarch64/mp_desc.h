@@ -19,4 +19,12 @@
 #ifndef _LOONGARCH64_MP_DESC_H_
 #define _LOONGARCH64_MP_DESC_H_
 
+#if NCPUS > 1
+#include <kern/processor.h>
+void start_other_cpus(void);
+void init_ast_check(const processor_t processor);
+void cause_ast_check(const processor_t processor);
+kern_return_t cpu_control(int cpu, const int *info, unsigned int count);
+#endif
+
 #endif /* _LOONGARCH64_MP_DESC_H_ */

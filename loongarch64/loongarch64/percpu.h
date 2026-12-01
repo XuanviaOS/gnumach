@@ -22,7 +22,12 @@
 
 struct percpu;
 
+#if NCPUS > 1
+#include <loongarch64/proc_reg.h>
+#define _my_percpu()                   ((struct percpu *)csr_read(CSR_PERCPU))
+#else
 #define _my_percpu()			(&percpu_array[0])
+#endif
 
 #define percpu_assign(stm, val)		_my_percpu()->stm = (val)
 #define percpu_get(typ, stm)		(_my_percpu()->stm)
@@ -36,6 +41,15 @@ struct percpu {
 	struct processor	processor;
 	thread_t		active_thread;
 	vm_offset_t		active_stack;
+	uint64_t		last_tick;
+	thread_t		fpu_owner;
+#if NCPUS > 1
+	unsigned int		slot;
+	unsigned int		tlb_online;
+	unsigned int		tlb_request;
+	unsigned int		tlb_ack;
+	vm_offset_t		shutdown_stack;
+#endif
 };
 
 extern struct percpu percpu_array[NCPUS];
