@@ -237,6 +237,169 @@ static void test_xfp_state_getset()
   asm volatile ("stmxcsr %0" :: "m" (mxcsr));
   ASSERT(mxcsr == 0x1fa0, "mxcsr wasn't updated");
 }
+#elif defined(__aarch64__)
+
+#define TEST_FPSR_QC (1UL << 27)
+#define TEST_FPCR_ROUND_UP (1UL << 22)
+
+static void thread_fp_getset(void *arg)
+{
+  thread_t target = *(thread_t *)arg;
+  struct aarch64_float_state state;
+  natural_t count = AARCH64_FLOAT_STATE_COUNT;
+
+  wait_thread_suspended(target);
+  ASSERT_RET(thread_get_state(target, AARCH64_FLOAT_STATE,
+                              (thread_state_t)&state, &count), "get FP state");
+  ASSERT(count == AARCH64_FLOAT_STATE_COUNT, "bad FP state count");
+  ASSERT((uint64_t)state.v[8] == 0x12345, "read wrong FP register value");
+  ASSERT(state.fpsr == TEST_FPSR_QC, "read wrong FPSR");
+  ASSERT(state.fpcr == 0, "read wrong FPCR");
+  state.v[8] = 0x56789;
+  state.fpsr = 0;
+  state.fpcr = TEST_FPCR_ROUND_UP;
+  ASSERT_RET(thread_set_state(target, AARCH64_FLOAT_STATE,
+                              (thread_state_t)&state, count), "set FP state");
+  ASSERT_RET(thread_resume(target), "resume FP test thread");
+  thread_terminate(mach_thread_self());
+  FAILURE("thread_terminate");
+}
+
+static void test_fp_state_getset(void)
+{
+  thread_t target = mach_thread_self();
+  uint64_t value, fpsr, fpcr;
+
+  asm volatile ("fmov d8, %0" :: "r"(0x12345UL) : "v8");
+  asm volatile ("msr FPSR, %0\n\tmsr FPCR, xzr" :: "r"(TEST_FPSR_QC));
+  test_thread_start(mach_task_self(), thread_fp_getset, &target);
+  ASSERT_RET(thread_suspend(target), "suspend FP test thread");
+  asm volatile ("fmov %0, d8" : "=r"(value));
+  asm volatile ("mrs %0, FPSR\n\tmrs %1, FPCR" : "=r"(fpsr), "=r"(fpcr));
+  ASSERT(value == 0x56789, "restored wrong FP register value");
+  ASSERT(fpsr == 0, "restored wrong FPSR");
+  ASSERT(fpcr == TEST_FPCR_ROUND_UP, "restored wrong FPCR");
+}
+#elif defined(__riscv) && __riscv_xlen == 64
+
+static void thread_fp_getset(void *arg)
+{
+  thread_t target = *(thread_t *)arg;
+  struct riscv64_float_state state;
+  natural_t count = RISCV64_FLOAT_STATE_COUNT;
+
+  wait_thread_suspended(target);
+  ASSERT_RET(thread_get_state(target, RISCV64_FLOAT_STATE,
+                              (thread_state_t)&state, &count), "get FP state");
+  ASSERT(count == RISCV64_FLOAT_STATE_COUNT, "bad FP state count");
+  ASSERT(state.f[8] == 0x12345, "read wrong FP register value");
+  ASSERT(state.fcsr == 0x10, "read wrong FCSR");
+  state.f[8] = 0x56789;
+  state.fcsr = 0x20;
+  ASSERT_RET(thread_set_state(target, RISCV64_FLOAT_STATE,
+                              (thread_state_t)&state, count), "set FP state");
+  ASSERT_RET(thread_resume(target), "resume FP test thread");
+  thread_terminate(mach_thread_self());
+  FAILURE("thread_terminate");
+}
+
+static void test_fp_state_getset(void)
+{
+  thread_t target = mach_thread_self();
+  uint64_t value, fcsr;
+
+  asm volatile (".option push\n\t.option arch, +d\n\t"
+                "fmv.d.x f8, %0\n\tfscsr %1\n\t.option pop"
+                :: "r"(0x12345UL), "r"(0x10UL));
+  test_thread_start(mach_task_self(), thread_fp_getset, &target);
+  ASSERT_RET(thread_suspend(target), "suspend FP test thread");
+  asm volatile (".option push\n\t.option arch, +d\n\t"
+                "fmv.x.d %0, f8\n\tfrcsr %1\n\t.option pop"
+                : "=r"(value), "=r"(fcsr));
+  ASSERT(value == 0x56789, "restored wrong FP register value");
+  ASSERT(fcsr == 0x20, "restored wrong FCSR");
+}
+#elif defined(__loongarch64)
+
+static void thread_fp_getset(void *arg)
+{
+  thread_t target = *(thread_t *)arg;
+  struct loongarch64_float_state state;
+  natural_t count = LOONGARCH64_FLOAT_STATE_COUNT;
+
+  wait_thread_suspended(target);
+  ASSERT_RET(thread_get_state(target, LOONGARCH64_FLOAT_STATE,
+                              (thread_state_t)&state, &count), "get FP state");
+  ASSERT(count == LOONGARCH64_FLOAT_STATE_COUNT, "bad FP state count");
+  ASSERT(state.f[24] == 0x12345, "read wrong FP register value");
+  ASSERT(state.fcc == (1 << 4), "read wrong FCC");
+  ASSERT(state.fcsr == 0x10000, "read wrong FCSR");
+  state.f[24] = 0x56789;
+  state.fcc = 1 << 2;
+  state.fcsr = 0x100;
+  ASSERT_RET(thread_set_state(target, LOONGARCH64_FLOAT_STATE,
+                              (thread_state_t)&state, count), "set FP state");
+  ASSERT_RET(thread_resume(target), "resume FP test thread");
+  thread_terminate(mach_thread_self());
+  FAILURE("thread_terminate");
+}
+
+static void test_fp_state_getset(void)
+{
+  thread_t target = mach_thread_self();
+  uint64_t value, fcc2, fcc4, fcsr;
+
+  asm volatile ("movgr2fr.d $f24, %0\n\tmovgr2cf $fcc4, %1\n\t"
+                "movgr2fcsr $fcsr0, %2"
+                :: "r"(0x12345UL), "r"(1UL), "r"(0x10000UL));
+  test_thread_start(mach_task_self(), thread_fp_getset, &target);
+  ASSERT_RET(thread_suspend(target), "suspend FP test thread");
+  asm volatile ("movfr2gr.d %0, $f24\n\tmovcf2gr %1, $fcc2\n\t"
+                "movcf2gr %2, $fcc4\n\tmovfcsr2gr %3, $fcsr0"
+                : "=r"(value), "=r"(fcc2), "=r"(fcc4), "=r"(fcsr));
+  ASSERT(value == 0x56789, "restored wrong FP register value");
+  ASSERT(fcc2 == 1 && fcc4 == 0, "restored wrong FCC");
+  ASSERT(fcsr == 0x100, "restored wrong FCSR");
+}
+#elif defined(__mips64)
+
+static void thread_fp_getset(void *arg)
+{
+  thread_t target = *(thread_t *)arg;
+  struct mips64el_float_state state;
+  natural_t count = MIPS64EL_FLOAT_STATE_COUNT;
+
+  wait_thread_suspended(target);
+  ASSERT_RET(thread_get_state(target, MIPS64EL_FLOAT_STATE,
+                              (thread_state_t)&state, &count), "get FP state");
+  ASSERT(count == MIPS64EL_FLOAT_STATE_COUNT, "bad FP state count");
+  ASSERT(state.f[25] == 0x12345, "read wrong FP register value");
+  ASSERT((state.fcsr & 3) == 1, "read wrong FCSR rounding mode");
+  state.f[25] = 0x56789;
+  state.fcsr = (state.fcsr & ~3) | 2;
+  ASSERT_RET(thread_set_state(target, MIPS64EL_FLOAT_STATE,
+                              (thread_state_t)&state, count), "set FP state");
+  ASSERT_RET(thread_resume(target), "resume FP test thread");
+  thread_terminate(mach_thread_self());
+  FAILURE("thread_terminate");
+}
+
+static void test_fp_state_getset(void)
+{
+  thread_t target = mach_thread_self();
+  uint64_t value, fcsr;
+
+  asm volatile (".set push\n\t.set hardfloat\n\t"
+                "dmtc1 %0, $f25\n\tctc1 %1, $31\n\t.set pop"
+                :: "r"(0x12345UL), "r"(1UL));
+  test_thread_start(mach_task_self(), thread_fp_getset, &target);
+  ASSERT_RET(thread_suspend(target), "suspend FP test thread");
+  asm volatile (".set push\n\t.set hardfloat\n\t"
+                "dmfc1 %0, $f25\n\tcfc1 %1, $31\n\t.set pop"
+                : "=r"(value), "=r"(fcsr));
+  ASSERT(value == 0x56789, "restored wrong FP register value");
+  ASSERT((fcsr & 3) == 2, "restored wrong FCSR rounding mode");
+}
 #endif
 
 int main(int argc, char *argv[], int envc, char *envp[])
@@ -244,6 +407,9 @@ int main(int argc, char *argv[], int envc, char *envp[])
 #if defined(__i386__) || defined(__x86_64__)
   test_fp_state_getset();
   test_xfp_state_getset();
+#elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64) || \
+      defined(__loongarch64) || defined(__mips64)
+  test_fp_state_getset();
 #else
   FAILURE("FP/XSTATE test missing on this arch!");
 #endif

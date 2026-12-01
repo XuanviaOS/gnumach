@@ -27,10 +27,12 @@ export GNUMACH
 .NOTPARALLEL: check
 
 include tests/user-qemu.mk
+export PLATFORM_XEN
 
-TESTS += \
-	tests/test-multiboot \
-	$(USER_TESTS)
+if !HOST_DIRECT_BOOT
+TESTS += tests/test-multiboot
+endif
+TESTS += $(USER_TESTS)
 
 EXTRA_DIST += \
 	tests/README \
@@ -45,7 +47,10 @@ EXTRA_DIST += \
 	tests/include/mach/mig_support.h \
 	tests/include/sys/reboot.h \
 	tests/include/util/atoi.h \
-	$(USER_TESTS:%=%.c) \
+	$(COMMON_USER_TESTS:%=%.c) \
+	$(FP_USER_TESTS:%=%.c) \
+	tests/test-initrd.c \
+	tests/test-virtio-blk.c \
 	$(TESTSRC_TESTLIB)
 
 clean-local: $(USER_TESTS_CLEAN)

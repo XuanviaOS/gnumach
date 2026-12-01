@@ -36,5 +36,22 @@ _start:
         mov     x0, sp
         bl      c_start
 #endif /* __aarch64__ */
+#if defined(__riscv) && __riscv_xlen == 64
+        .option push
+        .option norelax
+        la gp, __global_pointer$
+        .option pop
+        mv a0, sp
+        call c_start
+#endif
+#ifdef __loongarch64
+        move $a0, $sp
+        bl c_start
+#endif
+#ifdef __mips64
+        .set noreorder
+        jal c_start
+        move $4, $29
+#endif
 
 	.section .note.GNU-stack,"",%progbits

@@ -41,8 +41,8 @@ kern_return_t catch_exception_raise(mach_port_t exception_port,
                                     integer_t exception, integer_t code,
                                     long_integer_t subcode)
 {
-  printf("received catch_exception_raise(%u %u %u %d %d %d)\n",
-         exception_port, thread, task, exception, code, subcode);
+  printf("received catch_exception_raise(%u %u %u %d %d %ld)\n",
+         exception_port, thread, task, exception, code, (long) subcode);
   last_exc.exception_port = exception_port;
   last_exc.thread = thread;
   last_exc.task = task;
@@ -58,7 +58,15 @@ void test_syscall_bad_arg_on_stack(void *arg)
   /* mach_msg() has 7 arguments, so the last one should be always
      passed on the stack on x86. Here we make ESP/RSP point to the
      wrong place to test the access check */
-#ifdef __x86_64__
+#if defined(__aarch64__)
+  asm volatile("mov x8, #-64; mov x9, #0x120; mov sp, x9; svc #0");
+#elif defined(__riscv) && __riscv_xlen == 64
+  asm volatile("li a7, -64; li sp, 0x120; ecall");
+#elif defined(__loongarch64)
+  asm volatile("li.d $t0, -64; li.d $sp, 0x120; syscall 0");
+#elif defined(__mips64)
+  asm volatile("li $2, -64; li $29, 0x120; syscall");
+#elif defined(__x86_64__)
   asm volatile("movq	$0x123,%rsp;"			\
                "movq	$-25,%rax;"                     \
                "syscall;"                               \
@@ -74,7 +82,15 @@ void test_syscall_bad_arg_on_stack(void *arg)
 
 void test_bad_syscall_num(void *arg)
 {
-#ifdef __x86_64__
+#if defined(__aarch64__)
+  asm volatile("mov x8, #0x1234; svc #0");
+#elif defined(__riscv) && __riscv_xlen == 64
+  asm volatile("li a7, 0x1234; ecall");
+#elif defined(__loongarch64)
+  asm volatile("li.d $t0, 0x1234; syscall 0");
+#elif defined(__mips64)
+  asm volatile("li $2, 0x1234; syscall");
+#elif defined(__x86_64__)
   asm volatile("movq	$0x123456,%rax;"                \
                "syscall;"                               \
                );
@@ -119,7 +135,22 @@ int main(int argc, char *argv[], int envc, char *envp[])
   memset(&last_exc, 0, sizeof(last_exc));
   test_thread_start(mach_task_self(), test_bad_syscall_num, NULL);
   ASSERT_RET(mach_msg_server_once(exc_server, 4096, excp, MACH_MSG_OPTION_NONE), "error in exc server");
-  ASSERT((last_exc.exception == EXC_BAD_INSTRUCTION) && (last_exc.code == EXC_I386_INVOP),
+#if defined(__i386__) || defined(__x86_64__)
+  const int syscall_exception = EXC_BAD_INSTRUCTION;
+  const int syscall_code = EXC_I386_INVOP;
+#else
+  const int syscall_exception = EXC_SOFTWARE;
+#if defined(__aarch64__)
+  const int syscall_code = EXC_AARCH64_SVC;
+#elif defined(__riscv) && __riscv_xlen == 64
+  const int syscall_code = EXC_RISCV64_ECALL_U;
+#elif defined(__loongarch64)
+  const int syscall_code = EXC_LOONGARCH64_SYS;
+#elif defined(__mips64)
+  const int syscall_code = EXC_MIPS64EL_SYSCALL;
+#endif
+#endif
+  ASSERT(last_exc.exception == syscall_exception && last_exc.code == syscall_code,
          "bad exception for test_bad_syscall_num()");
 
   memset(&last_exc, 0, sizeof(last_exc));

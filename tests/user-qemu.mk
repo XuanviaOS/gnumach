@@ -86,6 +86,19 @@ endif
 if HOST_x86_64
 $(eval $(call generate_mig_client,mach/x86_64,mach_i386))
 endif
+if HOST_aarch64
+$(eval $(call generate_mig_client,mach/aarch64,mach_aarch64))
+MACHINE_MIG_CC = $(MIG_OUTDIR)/mach_aarch64.user.c
+TEST_MD_STRINGS = $(srcdir)/aarch64/aarch64/strings.c
+else
+if HOST_DIRECT_BOOT
+MACHINE_MIG_CC =
+TEST_MD_STRINGS = $(srcdir)/kern/generic_string.c
+else
+MACHINE_MIG_CC = $(MIG_OUTDIR)/mach_i386.user.c
+TEST_MD_STRINGS = $(srcdir)/i386/i386/strings.c
+endif
+endif
 
 # NOTE: keep in sync with the rules above
 MIG_GEN_CC = \
@@ -100,7 +113,7 @@ MIG_GEN_CC = \
 	$(MIG_OUTDIR)/mach_host.user.c \
 	$(MIG_OUTDIR)/mach_port.user.c \
 	$(MIG_OUTDIR)/task_notify.server.c \
-	$(MIG_OUTDIR)/mach_i386.user.c
+	$(MACHINE_MIG_CC)
 
 #
 # compilation of user space tests and utilities
@@ -118,6 +131,16 @@ TESTCFLAGS = -static -nostartfiles -nolibc \
 	-ggdb3 \
 	-DMIG_EOPNOTSUPP
 
+if HOST_riscv64
+TESTCFLAGS += $(RISCV_BASE_FLAGS)
+endif
+if HOST_loongarch64
+TESTCFLAGS += $(LOONGARCH_ABI_FLAGS)
+endif
+if HOST_mips64el
+TESTCFLAGS += $(MIPS_ABI_FLAGS) -mno-abicalls -G0 -fno-pic -fno-pie -no-pie -Wl,-e,_start
+endif
+
 # The smashing stack protector might be enabled by default, but might emit
 # unsuitable code.
 if disable_smashing_stack_protector
@@ -132,7 +155,7 @@ TESTSRC_TESTLIB= \
 	$(srcdir)/tests/testlib_thread_start.c
 
 SRC_TESTLIB= \
-	$(srcdir)/i386/i386/strings.c \
+	$(TEST_MD_STRINGS) \
 	$(srcdir)/kern/printf.c \
 	$(srcdir)/kern/strings.c \
 	$(srcdir)/util/atoi.c \
@@ -168,6 +191,7 @@ tests/module-%: $(srcdir)/tests/test-%.c $(SRC_TESTLIB) $(MACH_TESTINSTALL)
 # Avoid removal of module-% files after building the ISO file
 #
 .PRECIOUS: tests/module-%
+.PRECIOUS: tests/test-%.iso
 
 #
 # packaging of qemu bootable image and test runner
@@ -176,7 +200,42 @@ tests/module-%: $(srcdir)/tests/test-%.c $(SRC_TESTLIB) $(MACH_TESTINSTALL)
 XEN_BIN ?= /usr/share/xen/xen
 GRUB_MKRESCUE ?= grub-mkrescue
 GNUMACH_ARGS = console=com0
+if HOST_aarch64
+QEMU_OPTS = -machine virt,gic-version=2 -cpu cortex-a53 -m 1G -nographic -no-reboot -monitor none
+QEMU_MODULE_ADDRESS = 0x42000000
+else
+if HOST_riscv64
+QEMU_OPTS = -machine virt -m 1G -nographic -no-reboot -monitor none
+QEMU_MODULE_ADDRESS = 0x84000000
+else
+if HOST_loongarch64
+QEMU_OPTS = -machine virt -cpu la464 -m 1G -nographic -no-reboot -monitor none
+else
+if HOST_mips64el
+QEMU_OPTS = -machine malta -cpu MIPS64R2-generic -m 256M -display none -monitor none -serial null -serial null -serial stdio -no-reboot
+else
 QEMU_OPTS = -m 2047 -nographic -no-reboot -monitor none -serial stdio -boot d
+endif
+endif
+endif
+endif
+if HOST_INITRD_BOOT
+QEMU_INITRD_BOOT = true
+else
+QEMU_INITRD_BOOT = false
+endif
+if HOST_FDT_BOOT
+QEMU_FDT_BOOT = true
+else
+QEMU_FDT_BOOT = false
+endif
+if HOST_DIRECT_BOOT
+TEST_BOOT_DEPENDENCIES = tests/module-% $(GNUMACH)
+TEST_OUTPUT_START = Kernel command line
+else
+TEST_BOOT_DEPENDENCIES = tests/test-%.iso
+TEST_OUTPUT_START = $(TEST_START_MARKER)
+endif
 QEMU_GDB_PORT ?= 1234
 
 if PLATFORM_xen
@@ -192,6 +251,18 @@ endif
 if HOST_x86_64
 QEMU_BIN = qemu-system-x86_64
 QEMU_OPTS += -cpu core2duo-v1
+endif
+if HOST_aarch64
+QEMU_BIN = qemu-system-aarch64
+endif
+if HOST_riscv64
+QEMU_BIN = qemu-system-riscv64
+endif
+if HOST_loongarch64
+QEMU_BIN = qemu-system-loongarch64
+endif
+if HOST_mips64el
+QEMU_BIN = qemu-system-mips64el
 endif
 endif
 
@@ -228,14 +299,18 @@ tests/test-%.iso: tests/module-% $(GNUMACH) $(srcdir)/tests/grub.cfg.single.temp
 	rm -rf $(builddir)/tests/isofiles-$*
 endif
 
-tests/test-%: tests/test-%.iso $(srcdir)/tests/run-qemu.sh.template
+tests/test-%: $(TEST_BOOT_DEPENDENCIES) $(srcdir)/tests/run-qemu.sh.template
 	< $(srcdir)/tests/run-qemu.sh.template			\
 		sed -e "s|TESTNAME|$(subst tests/test-,,$@)|g"	\
 		    -e "s/QEMU_OPTS/$(QEMU_OPTS)/g"		\
 		    -e "s/QEMU_BIN/$(QEMU_BIN)/g"			\
+		    -e "s/QEMU_FDT_BOOT/$(QEMU_FDT_BOOT)/g"	\
+		    -e "s/QEMU_INITRD_BOOT/$(QEMU_INITRD_BOOT)/g"	\
+		    -e "s/QEMU_MODULE_ADDRESS/$(QEMU_MODULE_ADDRESS)/g"	\
+		    -e "s|GNUMACH_IMAGE|$(GNUMACH)|g"		\
 		    -e "s|XEN_BIN|$(XEN_BIN)|g"				\
 		    -e "s/PLATFORM_XEN/$(PLATFORM_XEN)/g"		\
-		    -e "s/TEST_START_MARKER/$(TEST_START_MARKER)/g"	\
+		    -e "s/TEST_OUTPUT_START/$(TEST_OUTPUT_START)/g"	\
 		    -e "s/TEST_SUCCESS_MARKER/$(TEST_SUCCESS_MARKER)/g"	\
 		    -e "s/TEST_FAILURE_MARKER/$(TEST_FAILURE_MARKER)/g"	\
 		>$@
@@ -245,18 +320,25 @@ clean-test-%:
 	rm -f tests/test-$* tests/test-$*.iso tests/test-$*.log tests/test-$*.raw tests/test-$*.trs tests/module-$*
 
 
-USER_TESTS := \
+COMMON_USER_TESTS = \
 	tests/test-hello \
 	tests/test-mach_host \
 	tests/test-gsync \
+	tests/test-machmsg \
 	tests/test-mach_port \
 	tests/test-vm \
-	tests/test-syscalls \
-	tests/test-machmsg \
 	tests/test-task \
+	tests/test-syscalls \
 	tests/test-threads \
-	tests/test-thread-state \
+	tests/test-thread-state
+
+FP_USER_TESTS = \
 	tests/test-thread-state-fp
+
+USER_TESTS = $(COMMON_USER_TESTS) $(FP_USER_TESTS)
+if HOST_INITRD_BOOT
+USER_TESTS += tests/test-initrd tests/test-virtio-blk
+endif
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 
@@ -268,6 +350,20 @@ run-%: tests/test-%
 	$^
 
 # don't reuse the launcher script as the timeout would kill the debug session
+if HOST_INITRD_BOOT
+debug-%: tests/module-% $(GNUMACH)
+	$(QEMU_BIN) $(QEMU_OPTS) -kernel $(GNUMACH) -initrd $< \
+		-append 'mach-module=$< $${host-port} $${device-port} $$(task-create) $$(task-resume)' \
+		-gdb tcp::$(QEMU_GDB_PORT) -S
+else
+if HOST_FDT_BOOT
+debug-%: tests/module-% $(GNUMACH)
+	$(QEMU_BIN) $(QEMU_OPTS) -kernel $(GNUMACH) \
+		-device 'guest-loader,addr=$(QEMU_MODULE_ADDRESS),kernel=$<,bootargs=$< $${host-port} $${device-port} $$(task-create) $$(task-resume)' \
+		-gdb tcp::$(QEMU_GDB_PORT) -S
+else
 debug-%: tests/test-%.iso
 	$(QEMU_BIN) $(QEMU_OPTS) -cdrom $< -gdb tcp::$(QEMU_GDB_PORT) -S \
 		| sed -n "/$(TEST_START_MARKER)/"',$$p'
+endif
+endif

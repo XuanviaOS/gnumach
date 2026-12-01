@@ -86,6 +86,8 @@ void test_vm_limit()
   vm_size_t max;
 
   printf("set VM memory limitations\n");
+  err = vm_set_size_limit(host_priv(), mach_task_self(), M_512M * 2, M_512M * 2);
+  ASSERT_RET(err, "cannot establish initial VM limits");
   err = vm_set_size_limit(mach_host_self(), mach_task_self(), M_128M, M_512M);
   ASSERT_RET(err, "cannot set VM limits");
 

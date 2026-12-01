@@ -17,9 +17,72 @@
 
 set -e
 
-cmd="QEMU_BIN QEMU_OPTS -cdrom tests/test-TESTNAME.iso"
 log="tests/test-TESTNAME.raw"
+exec 3<&0
+virtio_disk=
 
+if QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
+    if ! command -v cpio >/dev/null; then
+        echo 'skipping, cpio not found for the initrd test'
+        exit 77
+    fi
+    workdir=$(mktemp -d tests/initrd.XXXXXX)
+    input_pid=
+    trap '
+        if [ -n "$input_pid" ]; then
+            kill "$input_pid" 2>/dev/null || :
+            wait "$input_pid" 2>/dev/null || :
+        fi
+        rm -rf "$workdir"
+    ' EXIT
+    cp tests/module-TESTNAME "$workdir/module-TESTNAME"
+    (
+        cd "$workdir"
+        printf '%s\n' 'disk $(test-disk=ramdisk-create)' \
+            'module-TESTNAME ${host-port} ${device-port} ${test-disk} $(task-create) $(task-resume)' > boot.script
+        printf '%s\n' 'Mach initrd ramdisk' > disk
+        printf '%s\n' boot.script disk module-TESTNAME | cpio --quiet --create --format=newc > modules.cpio
+    )
+    : > "$log"
+    mkfifo "$workdir/input"
+    (
+        while ! grep -q 'Mach initrd console write' "$log"; do
+            sleep 0.05
+        done
+        printf 'X'
+    ) > "$workdir/input" &
+    input_pid=$!
+    exec 3< "$workdir/input"
+    set -- -kernel 'GNUMACH_IMAGE' -initrd "$workdir/modules.cpio"
+elif QEMU_INITRD_BOOT && [ 'TESTNAME' = virtio-blk ]; then
+    workdir=$(mktemp -d tests/virtio-blk.XXXXXX)
+    trap 'rm -rf "$workdir"' EXIT
+    virtio_disk="$workdir/writable.img"
+    readonly_disk="$workdir/readonly.img"
+    truncate -s 128K "$virtio_disk"
+    truncate -s 64K "$readonly_disk"
+    set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
+        -append 'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)' \
+        -drive "if=none,id=writable,format=raw,file=$virtio_disk" \
+        -drive "if=none,id=readonly,format=raw,readonly=on,file=$readonly_disk"
+    case QEMU_BIN in
+        qemu-system-aarch64|qemu-system-riscv64)
+            set -- "$@" -global virtio-mmio.force-legacy=false \
+                -device virtio-blk-device,drive=writable \
+                -device virtio-blk-device,drive=readonly ;;
+        qemu-system-loongarch64|qemu-system-mips64el)
+            set -- "$@" -device virtio-blk-pci,disable-legacy=on,drive=writable \
+                -device virtio-blk-pci,disable-legacy=on,drive=readonly ;;
+    esac
+elif QEMU_INITRD_BOOT; then
+    set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
+        -append 'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
+elif QEMU_FDT_BOOT; then
+    set -- -kernel 'GNUMACH_IMAGE' \
+        -device 'guest-loader,addr=QEMU_MODULE_ADDRESS,kernel=tests/module-TESTNAME,bootargs=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
+else
+    set -- -cdrom tests/test-TESTNAME.iso
+fi
 echo "temp log $log"
 
 if PLATFORM_XEN && [ ! -e 'XEN_BIN' ]; then
@@ -28,8 +91,8 @@ if PLATFORM_XEN && [ ! -e 'XEN_BIN' ]; then
 fi
 
 if which QEMU_BIN >/dev/null ; then
-    if ! timeout -v --foreground --kill-after=3 120s $cmd \
-            | tee $log | sed -n "/TEST_START_MARKER/"',$p' ; then
+    if ! timeout -v --foreground --kill-after=3 120s QEMU_BIN QEMU_OPTS "$@" <&3 \
+            | tee $log | sed -n "/TEST_OUTPUT_START/"',$p' ; then
         exit 10  # timeout
     fi
     if grep -qi 'TEST_FAILURE_MARKER' $log; then
@@ -37,6 +100,14 @@ if which QEMU_BIN >/dev/null ; then
     fi
     if ! grep -q 'TEST_SUCCESS_MARKER' $log; then
         exit 12  # missing reboot marker, maybe the kernel crashed
+    fi
+    if [ -n "$virtio_disk" ]; then
+        dd if="$virtio_disk" of="$workdir/last-sector" bs=512 skip=255 count=1 status=none
+        LC_ALL=C tr -d 'V' < "$workdir/last-sector" > "$workdir/mismatched"
+        if [ "$(wc -c < "$workdir/last-sector")" -ne 512 ] || [ -s "$workdir/mismatched" ]; then
+            echo "VirtIO block write did not persist"
+            exit 1
+        fi
     fi
 else
     echo "skipping, QEMU_BIN not found"

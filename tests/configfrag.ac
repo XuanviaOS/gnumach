@@ -39,10 +39,10 @@ AC_CHECK_PROG([USER_MIG], [$ac_miguser], [$ac_miguser])
 [fi]
 
 AC_ARG_VAR([USER_MIG], [Path to the mig tool for user-space tests])
-AC_CHECK_PROG([USER_CC], [$CC], [$CC], [none])
 AC_ARG_VAR([USER_CC], [C compiler command for user-space tests])
-AC_CHECK_PROG([USER_CPP], [$CPP], [$CPP], [none])
+AS_IF([test -z "$USER_CC"], [USER_CC=$CC])
 AC_ARG_VAR([USER_CPP], [C preprocessor for user-space tests])
+AS_IF([test -z "$USER_CPP"], [USER_CPP="$USER_CC -E"])
 AC_ARG_VAR([USER_CFLAGS], [C compiler flags for user-space tests])
 AC_ARG_VAR([USER_CPPFLAGS], [C preprocessor flags for user-space tests])
 

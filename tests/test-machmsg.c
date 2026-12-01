@@ -553,10 +553,26 @@ void test_recv_interrupted_setreturn(void)
   ASSERT_RET(ret, "thread_abort");
 
 
+#if defined(__i386__) || defined(__x86_64__)
   struct i386_thread_state state;
-  unsigned int count;
-  count = i386_THREAD_STATE_COUNT;
-  ret = thread_get_state(th, i386_REGS_SEGS_STATE,
+  const int flavor = i386_REGS_SEGS_STATE;
+#elif defined(__aarch64__)
+  struct aarch64_thread_state state;
+  const int flavor = AARCH64_THREAD_STATE;
+#elif defined(__riscv) && __riscv_xlen == 64
+  struct riscv64_thread_state state;
+  const int flavor = RISCV64_THREAD_STATE;
+#elif defined(__loongarch64)
+  struct loongarch64_thread_state state;
+  const int flavor = LOONGARCH64_THREAD_STATE;
+#elif defined(__mips64)
+  struct mips64el_thread_state state;
+  const int flavor = MIPS64EL_THREAD_STATE;
+#else
+#error "Unsupported thread state"
+#endif
+  unsigned int count = sizeof(state) / sizeof(natural_t);
+  ret = thread_get_state(th, flavor,
                          (thread_state_t) &state, &count);
   ASSERT_RET(ret, "thread_get_state()");
 
@@ -564,9 +580,16 @@ void test_recv_interrupted_setreturn(void)
   state.eax = 123;
 #elif defined(__x86_64__)
   state.rax = 123;
+#elif defined(__aarch64__)
+  state.x[0] = 123;
+#elif defined(__riscv) && __riscv_xlen == 64
+  state.x[10] = 123;
+#elif defined(__loongarch64)
+  state.x[4] = 123;
+#elif defined(__mips64)
+  state.x[2] = 123;
 #endif
-  ret = thread_set_state(th, i386_REGS_SEGS_STATE,
-                         (thread_state_t) &state, i386_THREAD_STATE_COUNT);
+  ret = thread_set_state(th, flavor, (thread_state_t) &state, count);
   ASSERT_RET(ret, "thread_set_state");
 
   ret = thread_resume(th);

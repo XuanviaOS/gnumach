@@ -28,6 +28,24 @@
 #elif defined(__aarch64__)
 #define THREAD_STATE_FLAVOR	AARCH64_THREAD_STATE
 #define THREAD_STATE_COUNT	AARCH64_THREAD_STATE_COUNT
+#elif defined(__riscv) && __riscv_xlen == 64
+#define THREAD_STATE_FLAVOR RISCV64_THREAD_STATE
+#define THREAD_STATE_COUNT RISCV64_THREAD_STATE_COUNT
+#elif defined(__loongarch64)
+#define THREAD_STATE_FLAVOR LOONGARCH64_THREAD_STATE
+#define THREAD_STATE_COUNT LOONGARCH64_THREAD_STATE_COUNT
+#elif defined(__mips64)
+#define THREAD_STATE_FLAVOR MIPS64EL_THREAD_STATE
+#define THREAD_STATE_COUNT MIPS64EL_THREAD_STATE_COUNT
+#define TEST_USERLOCAL 0x1234567890abcdefUL
+
+static unsigned long
+read_userlocal(void)
+{
+	unsigned long value;
+	asm volatile ("rdhwr %0, $29" : "=r" (value));
+	return value;
+}
 #else
 #error "Don't know which state to use on this platform"
 #endif
@@ -58,6 +76,10 @@ static void __attribute__((noreturn)) fault_handler(
 	for (i = 0; i < vm_page_size / sizeof(int); i++)
 		*((int *) addr + i) = i;
 
+#if defined(__mips64)
+	ASSERT(read_userlocal() == TEST_USERLOCAL, "bad UserLocal in fault handler");
+#endif
+
 	/*
 	 *	Return back to the interrupted code.
 	 */
@@ -87,6 +109,12 @@ kern_return_t catch_exception_raise(
 	struct i386_thread_state	state;
 #elif defined(__aarch64__)
 	struct aarch64_thread_state	state;
+#elif defined(__riscv) && __riscv_xlen == 64
+	struct riscv64_thread_state state;
+#elif defined(__loongarch64)
+	struct loongarch64_thread_state state;
+#elif defined(__mips64)
+	struct mips64el_thread_state state;
 #else
 #error "Don't know which state to use on this platform"
 #endif
@@ -151,6 +179,30 @@ kern_return_t catch_exception_raise(
 	state.pc = (vm_offset_t) fault_handler;
 	state.x[0] = (vm_offset_t) subcode;
 	state.x[1] = off;
+#elif defined(__riscv) && __riscv_xlen == 64
+	off = (state.x[2] - sizeof(state)) & ~15UL;
+	memcpy((void *)off, &state, sizeof(state));
+	state.x[2] = off;
+	state.pc = (vm_offset_t)fault_handler;
+	state.x[10] = (vm_offset_t)subcode;
+	state.x[11] = off;
+#elif defined(__loongarch64)
+	off = (state.x[3] - sizeof(state)) & ~15UL;
+	memcpy((void *)off, &state, sizeof(state));
+	state.x[3] = off;
+	state.pc = (vm_offset_t)fault_handler;
+	state.x[4] = (vm_offset_t)subcode;
+	state.x[5] = off;
+#elif defined(__mips64)
+	ASSERT(state.userlocal == 0, "previous UserLocal was not restored");
+	off = (state.x[29] - sizeof(state)) & ~15UL;
+	memcpy((void *)off, &state, sizeof(state));
+	state.x[29] = off;
+	state.pc = (vm_offset_t)fault_handler;
+	state.x[25] = state.pc;
+	state.x[4] = (vm_offset_t)subcode;
+	state.x[5] = off;
+	state.userlocal = TEST_USERLOCAL;
 #else
 #error "Don't know how to manipulate state to use on this platform"
 #endif
@@ -210,6 +262,10 @@ int main(int argc, char *argv[], int envc, char *envp[])
 	ASSERT_RET(kr, "thread_set_exception_port failed");
 
 	do_count();
+
+#if defined(__mips64)
+	ASSERT(read_userlocal() == 0, "bad UserLocal after restoring thread state");
+#endif
 
 	return 0;
 }
