@@ -3,6 +3,18 @@
 #include <mips64el/proc_reg.h>
 
   .set noreorder
+  .macro current_percpu dest, scratch
+#if NCPUS > 1
+  mfc0 \dest, $CP0_PRID, CP0_EBASE_SEL
+  andi \dest, \dest, EBASE_CPUNUM
+  dsll \dest, \dest, 3
+  dla \scratch, mips_percpu_ptrs
+  daddu \dest, \dest, \scratch
+  ld \dest, 0(\dest)
+#else
+  dla \dest, percpu_array
+#endif
+  .endm
   .section .exception,"ax",@progbits
   .macro exception_vector offset
   .org \offset
@@ -47,7 +59,7 @@ ENTRY(Thread_continue)
 END(Thread_continue)
 
 ENTRY(call_continuation)
-  dla $8, percpu_array
+  current_percpu $8, $9
   ld $8, PC_ACTIVE_STACK($8)
   daddiu $29, $8, STACK_CONTEXT_OFFSET
   move $30, $0
@@ -56,14 +68,40 @@ ENTRY(call_continuation)
   move $31, $0
 END(call_continuation)
 
+#if NCPUS > 1
+ENTRY(switch_to_shutdown_context)
+  di
+  ehb
+  ld $8, TH_KERNEL_STACK($4)
+  daddiu $8, $8, STACK_CONTEXT_OFFSET
+  sd $31, 0($8)
+  sd $29, 8($8)
+  .set shutdown_offset, 16
+  .irp reg, 16,17,18,19,20,21,22,23,28,30
+  sd $\reg, shutdown_offset($8)
+  .set shutdown_offset, shutdown_offset + 8
+  .endr
+  sd $0, TH_SWAP_FUNC($4)
+  move $16, $5
+  move $17, $6
+  current_percpu $8, $9
+  ld $29, PC_SHUTDOWN_STACK($8)
+  jal thread_dispatch
+  nop
+  jalr $16
+  move $4, $17
+  break 0
+END(switch_to_shutdown_context)
+#endif
+
 ENTRY(mips_trap_entry)
   move $27, $29
   mfc0 $26, $CP0_STATUS
   andi $26, $26, STATUS_KSU_MASK
   beqz $26, .Lsave_frame
   nop
-  dla $26, mips_exception_stack
-  ld $29, 0($26)
+  current_percpu $26, $29
+  ld $29, PC_EXCEPTION_STACK($26)
 .Lsave_frame:
   daddiu $29, $29, -MTF_SIZE
   .set offset, 0
@@ -93,8 +131,8 @@ ENTRY(mips_trap_entry)
 END(mips_trap_entry)
 
 ENTRY(mips_user_return)
-  dla $26, mips_exception_stack
-  sd $5, 0($26)
+  current_percpu $26, $8
+  sd $5, PC_EXCEPTION_STACK($26)
   move $29, $4
   li $26, STATUS_IM7 | STATUS_KX | STATUS_UX | STATUS_USER | STATUS_EXL | STATUS_IE
   or $26, $26, $6
@@ -205,8 +243,4 @@ ENTRY(mips_copy_fault)
   li $2, 1
 END(mips_copy_fault)
 
-  .bss
-  .balign 8
-mips_exception_stack:
-  .space 8
   .section .note.GNU-stack,"",@progbits

@@ -16,6 +16,10 @@
 #define CP0_EPC 14
 #define CP0_PRID 15
 #define CP0_CONFIG 16
+#define CP0_EBASE_SEL 1
+#define EBASE_CPUNUM 0x3ff
+
+#define MIPS_BOOT_STACK_SHIFT 14
 
 #define CP0_CONTEXT 4
 #define CP0_USERLOCAL_SEL 2

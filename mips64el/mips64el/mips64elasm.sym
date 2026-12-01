@@ -4,6 +4,12 @@
 expr VM_MAX_USER_ADDRESS USER_LIMIT
 expr &STACK_CONTEXT(0)->ra STACK_CONTEXT_OFFSET
 offset percpu pc active_stack
+offset percpu pc exception_stack
+#if NCPUS > 1
+offset percpu pc shutdown_stack
+offset thread th kernel_stack
+offset thread th swap_func
+#endif
 offset mips64el_thread_state mts lo
 offset mips64el_thread_state mts hi
 offset mips64el_thread_state mts pc

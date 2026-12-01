@@ -19,8 +19,14 @@
 #include "mips64el/percpu.h"
 
 struct percpu percpu_array[NCPUS];
+#if NCPUS > 1
+struct percpu *mips_percpu_ptrs[NCPUS];
+#endif
 
 void init_percpu(int cpu)
 {
-	assert(cpu == 0);
+#if NCPUS > 1
+	mips_percpu_ptrs[cpu] = &percpu_array[cpu];
+#endif
+	assert(cpu == cpu_number());
 }

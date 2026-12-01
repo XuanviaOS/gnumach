@@ -22,7 +22,9 @@
 
 struct percpu;
 
-#define _my_percpu()			(&percpu_array[0])
+#include <kern/cpu_number.h>
+
+#define _my_percpu()			(&percpu_array[cpu_number()])
 
 #define percpu_assign(stm, val)		_my_percpu()->stm = (val)
 #define percpu_get(typ, stm)		(_my_percpu()->stm)
@@ -36,6 +38,13 @@ struct percpu {
 	struct processor	processor;
 	thread_t		active_thread;
 	vm_offset_t		active_stack;
+	vm_offset_t		exception_stack;
+	pmap_t			current_pmap;
+	uint32_t		last_tick;
+#if NCPUS > 1
+	vm_offset_t		shutdown_stack;
+	unsigned int		tlb_online, tlb_request, tlb_ack;
+#endif
 };
 
 extern struct percpu percpu_array[NCPUS];

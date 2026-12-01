@@ -12,6 +12,7 @@ libkernel_a_SOURCES += \
 	device/virtio_blk.c \
 	device/virtio_blk.h \
 	mips64el/mips64el/ast.h \
+	mips64el/mips64el/ast_types.h \
 	mips64el/mips64el/autoconf.c \
 	mips64el/mips64el/autoconf.h \
 	mips64el/mips64el/boot.S \
