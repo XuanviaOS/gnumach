@@ -1,0 +1,3 @@
+#ifndef _LOONGARCH64_SETJMP_H_
+#define _LOONGARCH64_SETJMP_H_
+#endif

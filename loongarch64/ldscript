@@ -1,0 +1,26 @@
+OUTPUT_FORMAT("elf64-loongarch")
+OUTPUT_ARCH(loongarch)
+ENTRY(_start)
+
+PHDRS
+{
+  text PT_LOAD FLAGS(5);
+  data PT_LOAD FLAGS(6);
+}
+
+SECTIONS
+{
+  . = 0x9000000000200000;
+  .text : { __text_start = .; *(.boot.text) *(.text .text.*) } :text
+  .rodata ALIGN(0x1000) : { *(.rodata .rodata.*) } :text
+  .data ALIGN(0x1000) : { *(.data .data.*) *(.sdata .sdata.*) *(.got .got.*) } :data
+  .bss ALIGN(0x1000) (NOLOAD) :
+  {
+    _edata = .;
+    *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON)
+    . = ALIGN(0x1000);
+    _end = .;
+  } :data
+  PROVIDE(end = _end);
+  /DISCARD/ : { *(.note.GNU-stack) *(.gnu.lto_*) }
+}

@@ -1,0 +1,74 @@
+EXTRA_DIST += loongarch64/ldscript
+
+if HOST_loongarch64
+
+libkernel_a_SOURCES += \
+	chips/busses.c \
+	device/cirbuf.c \
+	device/dtb.c \
+	device/dtb.h \
+	device/ns16550.c \
+	device/ns16550.h \
+	device/ramdisk.c \
+	device/ramdisk.h \
+	device/virtio_blk.c \
+	device/virtio_blk.h \
+	loongarch64/loongarch64/ast.h \
+	loongarch64/loongarch64/autoconf.c \
+	loongarch64/loongarch64/autoconf.h \
+	loongarch64/loongarch64/boot.S \
+	loongarch64/loongarch64/conf.c \
+	loongarch64/loongarch64/cons_conf.c \
+	loongarch64/loongarch64/cpu_number.h \
+	loongarch64/loongarch64/db_machdep.h \
+	loongarch64/loongarch64/ipl.h \
+	loongarch64/loongarch64/lock.h \
+	loongarch64/loongarch64/locore.S \
+	loongarch64/loongarch64/locore.h \
+	loongarch64/loongarch64/loose_ends.h \
+	loongarch64/loongarch64/mach_param.h \
+	loongarch64/loongarch64/model_dep.c \
+	loongarch64/loongarch64/model_dep.h \
+	loongarch64/loongarch64/mp_desc.h \
+	loongarch64/loongarch64/pcb.c \
+	loongarch64/loongarch64/pcb.h \
+	loongarch64/loongarch64/percpu.c \
+	loongarch64/loongarch64/percpu.h \
+	loongarch64/loongarch64/pmap.c \
+	loongarch64/loongarch64/pmap.h \
+	loongarch64/loongarch64/proc_reg.h \
+	loongarch64/loongarch64/setjmp.h \
+	loongarch64/loongarch64/smp.h \
+	loongarch64/loongarch64/spl.h \
+	kern/generic_string.c \
+	loongarch64/loongarch64/task.h \
+	loongarch64/loongarch64/thread.h \
+	loongarch64/loongarch64/trap.c \
+	loongarch64/loongarch64/trap.h \
+	loongarch64/loongarch64/vm_param.h \
+	loongarch64/loongarch64/xpr.h
+
+nodist_libkernel_a_SOURCES += loongarch64/loongarch64/loongarch64asm.h
+
+include_mach_loongarch64dir = $(includedir)/mach/loongarch64
+include_mach_loongarch64_HEADERS = \
+	loongarch64/include/mach/loongarch64/asm.h \
+	loongarch64/include/mach/loongarch64/boolean.h \
+	loongarch64/include/mach/loongarch64/exception.h \
+	loongarch64/include/mach/loongarch64/kern_return.h \
+	loongarch64/include/mach/loongarch64/machine_types.defs \
+	loongarch64/include/mach/loongarch64/syscall_sw.h \
+	loongarch64/include/mach/loongarch64/thread_status.h \
+	loongarch64/include/mach/loongarch64/vm_param.h \
+	loongarch64/include/mach/loongarch64/vm_types.h
+include_mach_loongarch64_execdir = $(include_mach_loongarch64dir)/exec
+include_mach_loongarch64_exec_HEADERS = loongarch64/include/mach/loongarch64/exec/elf.h
+EXTRA_DIST += loongarch64/loongarch64/loongarch64asm.sym
+
+LOONGARCH_ABI_FLAGS = -mabi=lp64s -msimd=none
+LOONGARCH_KERNEL_FLAGS = $(LOONGARCH_ABI_FLAGS) -fno-pic -fno-pie
+AM_CFLAGS += $(LOONGARCH_KERNEL_FLAGS)
+AM_CCASFLAGS += $(LOONGARCH_KERNEL_FLAGS)
+gnumach_LINKFLAGS += -T '$(srcdir)'/loongarch64/ldscript
+
+endif

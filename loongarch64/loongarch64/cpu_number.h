@@ -1,0 +1,3 @@
+#ifndef _LOONGARCH64_CPU_NUMBER_H_
+#define _LOONGARCH64_CPU_NUMBER_H_
+#endif
