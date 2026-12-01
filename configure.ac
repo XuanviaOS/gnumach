@@ -107,6 +107,18 @@ AC_PROG_CPP
 AC_PROG_INSTALL
 AC_PROG_RANLIB
 AC_CHECK_TOOL([AR], [ar])
+AC_ARG_VAR([LD], [Linker command for the kernel])
+AC_ARG_VAR([OBJCOPY], [Object copy command for the kernel image])
+AS_CASE([$host_platform], [virt|malta], [
+  AS_IF([test -z "$LD"], [
+    cc_ld=`$CC -print-prog-name=ld 2>/dev/null`
+    AS_IF([test -x "$cc_ld"], [LD=$cc_ld])
+  ])
+  AS_IF([test -z "$OBJCOPY"], [
+    cc_objcopy=`$CC -print-prog-name=objcopy 2>/dev/null`
+    AS_IF([test -x "$cc_objcopy"], [OBJCOPY=$cc_objcopy])
+  ])
+])
 AC_CHECK_TOOL([LD], [ld])
 AC_CHECK_TOOL([NM], [nm])
 AC_CHECK_TOOL([OBJCOPY], [objcopy])
