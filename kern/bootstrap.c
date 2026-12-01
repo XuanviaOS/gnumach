@@ -52,6 +52,12 @@
 #include <vm/vm_user.h>
 #include <vm/pmap.h>
 #include <device/device_port.h>
+#if MACH_FDT_BOOT || MACH_MALTA_BOOT
+#include <device/ramdisk.h>
+#endif
+#if MACH_FDT_BOOT
+#include <device/dtb.h>
+#endif
 
 #if	MACH_KDB
 #include <machine/db_machdep.h>
@@ -65,8 +71,9 @@
 #include <oskit/c/stdio.h>
 #define safe_gets(s, n) fgets((s),(n),stdin)
 #else
-#include <mach/machine/multiboot.h>
 #include <mach/exec/exec.h>
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
+#include <mach/machine/multiboot.h>
 #ifdef	MACH_XEN
 #include <mach/xen.h>
 extern struct start_info boot_info;	/* XXX put this in a header! */
@@ -74,18 +81,29 @@ extern struct start_info boot_info;	/* XXX put this in a header! */
 extern struct multiboot_raw_info boot_info;	/* XXX put this in a header! */
 #endif	/* MACH_XEN */
 #endif
+#endif
 
 #include "boot_script.h"
 
+#if MACH_FDT_BOOT || MACH_MALTA_BOOT
+typedef struct bootstrap_module boot_exec_module_t;
+#define BOOTSTRAP_MAX_MODULES 10
+#else
+typedef struct multiboot_module boot_exec_module_t;
+#endif
 
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static mach_port_name_t	boot_device_port;	/* local name */
 static mach_port_name_t	boot_host_port;		/* local name */
+#endif
 
 extern char *kernel_cmdline;
 
 static void user_bootstrap(void);	/* forward */
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static void user_bootstrap_compat(void);	/* forward */
 static void bootstrap_exec_compat(void *exec_data); /* forward */
+#endif
 static void get_compat_strings(char *flags_str, char *root_str); /* forward */
 
 static mach_port_name_t
@@ -108,6 +126,7 @@ task_insert_send_right(
 	return name;
 }
 
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static void
 free_bootstrap_pages(phys_addr_t start, phys_addr_t end)
 {
@@ -121,9 +140,11 @@ free_bootstrap_pages(phys_addr_t start, phys_addr_t end)
       start += PAGE_SIZE;
     }
 }
+#endif
 
 void bootstrap_create(void)
 {
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
   int compat;
   unsigned n = 0;
 #ifdef	MACH_XEN
@@ -198,8 +219,8 @@ void bootstrap_create(void)
       bootstrap_exec_compat(&bmods[0]);
     }
   else
+#endif
     {
-      unsigned i;
       int losers;
 
       /* Initialize boot script variables.  We leak these send rights.  */
@@ -297,6 +318,10 @@ void bootstrap_create(void)
       }
 #endif
 
+#if MACH_FDT_BOOT || MACH_MALTA_BOOT
+      machine_exec_boot_script();
+#else
+      unsigned i;
       for (i = 0; i < boot_info.mods_count; ++i)
 	{
 	  int err;
@@ -317,13 +342,17 @@ void bootstrap_create(void)
       if (losers)
 	panic ("ERROR in executing boot script: %s",
 	       boot_script_error_string (losers));
+#endif
     }
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
   /* XXX we could free the memory used
      by the boot loader's descriptors and such.  */
   for (n = 0; n < boot_info.mods_count; n++)
     free_bootstrap_pages(bmods[n].mod_start, bmods[n].mod_end);
+#endif
 }
 
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static void
 bootstrap_exec_compat(void *e)
 {
@@ -358,6 +387,7 @@ bootstrap_exec_compat(void *e)
 	thread_start(bootstrap_thread, user_bootstrap_compat);
 	(void) thread_resume(bootstrap_thread);
 }
+#endif
 
 /*
  * The following code runs as the kernel mode portion of the
@@ -367,6 +397,7 @@ bootstrap_exec_compat(void *e)
 /*
  * Convert an unsigned integer to its decimal representation.
  */
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static void
 itoa(
 	char		*str,
@@ -385,6 +416,7 @@ itoa(
 
 	strcpy(str, np);
 }
+#endif
 
 /*
  * Collect the boot flags into a single argument string,
@@ -469,7 +501,7 @@ static int
 boot_read(void *handle, vm_offset_t file_ofs, void *buf, vm_size_t size,
 	  vm_size_t *out_actual)
 {
-  struct multiboot_module *mod = handle;
+  boot_exec_module_t *mod = handle;
 
   if (mod->mod_start + file_ofs + size > mod->mod_end)
     return -1;
@@ -484,7 +516,7 @@ read_exec(void *handle, vm_offset_t file_ofs, vm_size_t file_size,
 		     vm_offset_t mem_addr, vm_size_t mem_size,
 		     exec_sectype_t sec_type)
 {
-  struct multiboot_module *mod = handle;
+  boot_exec_module_t *mod = handle;
 
 	vm_map_t user_map = current_task()->map;
 	vm_offset_t start_page, end_page;
@@ -528,6 +560,7 @@ read_exec(void *handle, vm_offset_t file_ofs, vm_size_t file_size,
 	return 0;
 }
 
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static void copy_bootstrap(void *e, exec_info_t *boot_exec_info)
 {
 	/* vm_map_t	user_map = current_task()->map; */
@@ -570,6 +603,7 @@ static void copy_bootstrap(void *e, exec_info_t *boot_exec_info)
 #endif
 #endif	/* MACH_KDB */
 }
+#endif
 
 /*
  * Allocate the stack, and build the argument list.
@@ -692,6 +726,7 @@ build_args_and_stack(struct exec_info *boot_exec_info,
 }
 
 
+#if !MACH_FDT_BOOT && !MACH_MALTA_BOOT
 static void
 user_bootstrap_compat(void)
 {
@@ -751,11 +786,12 @@ $0 ${boot-args} ${host-port} ${device-port} ${root-device} $(task-create) $(task
 	thread_bootstrap_return();
 	/*NOTREACHED*/
 }
+#endif
 
 
 struct user_bootstrap_info
 {
-  struct multiboot_module *mod;
+  boot_exec_module_t *mod;
   char **argv;
   int done;
   decl_simple_lock_data(,lock);
@@ -765,7 +801,7 @@ int
 boot_script_exec_cmd (void *hook, task_t task, char *path, int argc,
 		      char **argv, char *strings, int stringlen)
 {
-  struct multiboot_module *mod = hook;
+  boot_exec_module_t *mod = hook;
 
   int err;
 
@@ -849,6 +885,288 @@ boot_script_free (void *ptr, unsigned int size)
 {
   kfree ((vm_offset_t)ptr, size);
 }
+
+#if MACH_FDT_BOOT
+#ifdef MACH_BOOT_INITRD
+void
+bootstrap_read_fdt_initrd(void)
+{
+  struct dtb_node chosen = dtb_node_by_path("/chosen");
+  struct dtb_prop start, end;
+  vm_size_t offset = 0;
+
+  if (DTB_IS_SENTINEL(chosen))
+    return;
+  start = dtb_node_find_prop(&chosen, "linux,initrd-start");
+  end = dtb_node_find_prop(&chosen, "linux,initrd-end");
+  if (DTB_IS_SENTINEL(start) && DTB_IS_SENTINEL(end))
+    return;
+  if (DTB_IS_SENTINEL(start) || DTB_IS_SENTINEL(end) ||
+      start.length != end.length ||
+      (start.length != 4 && start.length != 8))
+    panic("Invalid bootstrap initrd device tree properties");
+
+  bootstrap_initrd.mod_start = dtb_prop_read_cells(&start, start.length / 4,
+                                                 &offset);
+  offset = 0;
+  bootstrap_initrd.mod_end = dtb_prop_read_cells(&end, end.length / 4, &offset);
+  if (bootstrap_initrd.mod_start >= bootstrap_initrd.mod_end)
+    panic("Invalid bootstrap initrd range");
+}
+#endif
+
+const char *
+bootstrap_dtb_module(const struct dtb_node *node, struct bootstrap_module *mod)
+{
+  struct dtb_prop reg = dtb_node_find_prop(node, "reg");
+  struct dtb_prop args = dtb_node_find_prop(node, "bootargs");
+  unsigned int address_cells = node->address_cells;
+  unsigned int size_cells = node->size_cells;
+  vm_size_t offset = 0;
+  vm_size_t size;
+
+  if (DTB_IS_SENTINEL(reg) || DTB_IS_SENTINEL(args) || args.length == 0 ||
+      ((const char *)args.data)[args.length - 1] != '\0')
+    panic("Invalid bootstrap module %s", node->name);
+
+  if (reg.length == 16 && address_cells == 2 && size_cells == 1)
+    size_cells = 2;
+  if (address_cells == 0 || address_cells > 2 || size_cells == 0 ||
+      size_cells > 2 || reg.length != 4 * (address_cells + size_cells))
+    panic("Invalid bootstrap module address: %s", node->name);
+
+  mod->mod_start = dtb_prop_read_cells(&reg, address_cells, &offset);
+  size = dtb_prop_read_cells(&reg, size_cells, &offset);
+  mod->mod_end = mod->mod_start + size;
+  if (size == 0 || mod->mod_end <= mod->mod_start)
+    panic("Invalid bootstrap module size: %s", node->name);
+  return args.data;
+}
+
+void
+machine_exec_boot_script(void)
+{
+  struct dtb_node chosen = dtb_node_by_path("/chosen"), node;
+  struct bootstrap_module modules[BOOTSTRAP_MAX_MODULES];
+  const char *commands[BOOTSTRAP_MAX_MODULES];
+  unsigned int count = 0;
+
+  if (!DTB_IS_SENTINEL(chosen)) {
+    dtb_for_each_child(chosen, node) {
+      if (!dtb_node_is_compatible(&node, "multiboot,module"))
+        continue;
+      if (count == ARRAY_SIZE(modules))
+        panic("Too many bootstrap modules");
+      commands[count] = bootstrap_dtb_module(&node, &modules[count]);
+      ++count;
+    }
+  }
+#ifdef MACH_BOOT_INITRD
+  if (count == 0) {
+    bootstrap_exec_initrd();
+    return;
+  }
+#endif
+  bootstrap_exec_modules(modules, commands, count);
+}
+#endif
+
+#if MACH_FDT_BOOT || MACH_MALTA_BOOT
+void
+bootstrap_exec_modules(struct bootstrap_module *modules,
+                       const char *const *commands, unsigned int count)
+{
+  if (count == 0)
+    panic("No bootstrap modules loaded with Mach");
+
+  char *lines[count];
+  vm_size_t lengths[count];
+  unsigned int index;
+  int err;
+
+  for (index = 0; index < count; ++index) {
+    const char *args = commands[index];
+
+    printf("module %u: %s\n", index, args);
+    lengths[index] = strlen(args) + 2;
+    lines[index] = (char *)kalloc(lengths[index]);
+    if (lines[index] == NULL)
+      panic("No memory for bootstrap module command line");
+    memcpy(lines[index], args, lengths[index] - 1);
+    lines[index][lengths[index] - 1] = '\0';
+    err = boot_script_parse_line(&modules[index], lines[index]);
+    if (err)
+      panic("Failed to parse bootstrap module %u: %s", index,
+            boot_script_error_string(err));
+  }
+
+  printf("%u bootstrap modules\n", count);
+  err = boot_script_exec();
+  while (count != 0) {
+    --count;
+    kfree((vm_offset_t)lines[count], lengths[count]);
+  }
+  if (err)
+    panic("Failed to execute boot script: %s", boot_script_error_string(err));
+}
+
+#ifdef MACH_BOOT_INITRD
+struct bootstrap_module bootstrap_initrd;
+
+struct newc_header {
+  char magic[6];
+  char ino[8];
+  char mode[8];
+  char uid[8];
+  char gid[8];
+  char nlink[8];
+  char mtime[8];
+  char filesize[8];
+  char devmajor[8];
+  char devminor[8];
+  char rdevmajor[8];
+  char rdevminor[8];
+  char namesize[8];
+  char check[8];
+};
+
+static uint32_t
+newc_hex(const char field[8])
+{
+  uint32_t value = 0;
+  unsigned int index;
+
+  for (index = 0; index < 8; ++index) {
+    unsigned char digit = field[index];
+
+    if (digit >= '0' && digit <= '9')
+      digit -= '0';
+    else if (digit >= 'a' && digit <= 'f')
+      digit = digit - 'a' + 10;
+    else if (digit >= 'A' && digit <= 'F')
+      digit = digit - 'A' + 10;
+    else
+      panic("Invalid hexadecimal field in bootstrap cpio archive");
+    value = (value << 4) | digit;
+  }
+  return value;
+}
+
+static void
+bootstrap_exec_newc(void)
+{
+  struct bootstrap_module modules[BOOTSTRAP_MAX_MODULES];
+  const char *commands[BOOTSTRAP_MAX_MODULES];
+  const char *archive = (const char *)phystokv(bootstrap_initrd.mod_start);
+  vm_size_t size = bootstrap_initrd.mod_end - bootstrap_initrd.mod_start;
+  vm_size_t offset = 0, script_size = 0;
+  char *script = NULL, *next_line = NULL;
+  unsigned int count = 0;
+
+  for (;;) {
+    const struct newc_header *header;
+    const char *name;
+    vm_size_t namesize, filesize, data_offset, next_offset;
+    char *line;
+
+    if (size - offset < sizeof(*header))
+      panic("Truncated bootstrap cpio header");
+    header = (const struct newc_header *)(archive + offset);
+    if (memcmp(header->magic, "070701", sizeof(header->magic)) != 0)
+      panic("Expected newc bootstrap cpio header");
+
+    namesize = newc_hex(header->namesize);
+    filesize = newc_hex(header->filesize);
+    offset += sizeof(*header);
+    if (namesize < 2 || namesize > size - offset)
+      panic("Invalid bootstrap cpio filename length");
+    name = archive + offset;
+    if (name[namesize - 1] != '\0' || strlen(name) + 1 != namesize)
+      panic("Invalid bootstrap cpio filename");
+
+    data_offset = (offset + namesize + 3) & ~(vm_size_t)3;
+    if (data_offset > size || filesize > size - data_offset)
+      panic("Truncated bootstrap cpio file %s", name);
+    next_offset = (data_offset + filesize + 3) & ~(vm_size_t)3;
+    if (next_offset > size)
+      panic("Truncated bootstrap cpio padding");
+    offset = next_offset;
+
+    if (strcmp(name, "TRAILER!!!") == 0) {
+      if (filesize != 0 || !script || (next_line && *next_line))
+        panic("Bootstrap cpio archive does not match boot.script");
+      break;
+    }
+    if ((newc_hex(header->mode) & 0170000) != 0100000 || filesize == 0)
+      panic("Expected a nonempty regular bootstrap cpio file: %s", name);
+
+    if (!script) {
+      if (strcmp(name, "boot.script") != 0 || filesize > PAGE_SIZE)
+        panic("Expected boot.script of at most one page as first cpio file");
+      script_size = filesize + 1;
+      script = (char *)kalloc(script_size);
+      if (!script)
+        panic("No memory for bootstrap cpio script");
+      memcpy(script, archive + data_offset, filesize);
+      script[filesize] = '\0';
+      if (strlen(script) != filesize)
+        panic("NUL byte in bootstrap cpio script");
+      next_line = script;
+      continue;
+    }
+
+    if (count == ARRAY_SIZE(modules))
+      panic("Too many bootstrap modules");
+    line = strsep(&next_line, "\n");
+    if (!line || *line == '\0')
+      panic("No boot.script command for bootstrap cpio file %s", name);
+    modules[count].mod_start = bootstrap_initrd.mod_start + data_offset;
+    modules[count].mod_end = modules[count].mod_start + filesize;
+    commands[count++] = line;
+  }
+
+  bootstrap_exec_modules(modules, commands, count);
+  kfree((vm_offset_t)script, script_size);
+}
+
+void
+bootstrap_exec_initrd(void)
+{
+  static const char prefix[] = "mach-module=";
+  const char *command = kernel_cmdline;
+
+  while (*command != '\0' && strncmp(command, prefix, sizeof(prefix) - 1) != 0) {
+    while (*command != '\0' && *command != ' ')
+      ++command;
+    while (*command == ' ')
+      ++command;
+  }
+  if (bootstrap_initrd.mod_start >= bootstrap_initrd.mod_end)
+    panic("No bootstrap initrd supplied");
+  if (*command == '\0') {
+    bootstrap_exec_newc();
+    return;
+  }
+  command += sizeof(prefix) - 1;
+  bootstrap_exec_modules(&bootstrap_initrd, &command, 1);
+}
+#endif
+
+int
+boot_script_ramdisk_create (struct cmd *cmd, char **name)
+{
+  boot_exec_module_t *mod = cmd->hook;
+  int number;
+
+  if (ramdisk_create (mod->mod_end - mod->mod_start,
+		      (void *) phystokv (mod->mod_start), &number) != KERN_SUCCESS)
+    return BOOT_SCRIPT_MACH_ERROR;
+
+  *name = boot_script_malloc (RAMDISK_NAMESZ);
+  sprintf(*name, RAMDISK_NAME "%d", number);
+  return 0;
+}
+#endif
 
 int
 boot_script_task_create (struct cmd *cmd)

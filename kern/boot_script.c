@@ -90,6 +90,18 @@ prompt_resume_task (struct cmd *cmd, intptr_t *val)
   return boot_script_prompt_task_resume (cmd);
 }
 
+#if MACH_FDT_BOOT || MACH_MALTA_BOOT
+static int
+create_ramdisk (struct cmd *cmd, intptr_t *val)
+{
+  char *name;
+  int error = boot_script_ramdisk_create (cmd, &name);
+  if (!error)
+    *val = (intptr_t) name;
+  return error;
+}
+#endif
+
 /* List of builtin symbols.  */
 static struct sym builtin_symbols[] =
 {
@@ -97,6 +109,9 @@ static struct sym builtin_symbols[] =
   { "task-resume", VAL_FUNC, (intptr_t) resume_task, VAL_NONE, 1 },
   { "prompt-task-resume",
     VAL_FUNC, (intptr_t) prompt_resume_task, VAL_NONE, 1 },
+#if MACH_FDT_BOOT || MACH_MALTA_BOOT
+  { "ramdisk-create", VAL_FUNC, (intptr_t) create_ramdisk, VAL_STR, 0 },
+#endif
 };
 #define NUM_BUILTIN (sizeof (builtin_symbols) / sizeof (builtin_symbols[0]))
 

@@ -1,0 +1,61 @@
+GNU Mach bootstrap from an initrd
+=================================
+
+On QEMU AArch64 virt, RISC-V virt, LoongArch virt and MIPS Malta, pass
+the bootstrap input with -initrd. The AArch64 and RISC-V kernels also
+accept modules passed individually as device-tree nodes.
+There are two ways to supply GNU Mach boot modules.
+
+For a single module, pass the ELF file as the initrd and append
+mach-module= followed by the module's boot-script line as the final part of
+the kernel command line. The GNU Mach QEMU tests use this form.
+
+For multiple modules, pass an uncompressed cpio archive in newc format and
+omit mach-module=. The first member must be a regular file named boot.script.
+It contains one GNU Mach boot-script line for each remaining archive member,
+in archive order. The script must fit within one Mach page. At most ten
+nonempty regular module files can follow it. Copy files into the archive
+staging directory instead of hard-linking them, since newc hard-link entries
+may omit the file contents. A final newline is optional.
+Each line uses the same syntax as the command line for a Multiboot module.
+
+For example, create boot.script with these lines, replacing the dynamic
+linker path with the one used by the target Hurd system:
+
+  root.ext2 $(root-disk=ramdisk-create)
+  /lib/ld.so.1 /hurd/exec $(exec-task=task-create)
+  /hurd/ext2fs.static --multiboot-command-line=${kernel-command-line} --host-priv-port=${host-port} --device-master-port=${device-port} --exec-server-task=${exec-task} --kernel-task=${kernel-task} -T typed device:${root-disk} $(task-create) $(task-resume)
+
+Then pack the filesystem image, dynamic linker, and root filesystem server:
+
+  printf '%s\n' boot.script root.ext2 ld.so.1 ext2fs.static |
+    cpio --create --format=newc > mach-bootstrap.cpio
+
+Pass -initrd mach-bootstrap.cpio to QEMU. The archive order pairs each image
+with its boot-script line. The same Mach boot-script interpreter creates the
+RAM disk, kernel and device port arguments, and initial user tasks.
+
+VirtIO root disk on QEMU
+------------------------
+
+Keep the loader and ext2fs modules in the initrd and omit the RAM disk
+module and its boot-script line. Use device:vd0 in the ext2fs line. For
+a raw filesystem image, attach the image to QEMU with:
+
+  -drive if=none,id=root,format=raw,file=root.ext2
+
+On AArch64 virt and RISC-V virt, add:
+
+  -global virtio-mmio.force-legacy=false -device virtio-blk-device,drive=root
+
+On LoongArch virt and MIPS Malta, add:
+
+  -device virtio-blk-pci,disable-legacy=on,drive=root
+
+Mach exposes whole disks as vd0 through vd3. The driver uses a polled
+split queue and requires DMA-coherent devices with direct bus addressing.
+Read-write disks must advertise VirtIO flush. Each Mach write completes
+after the device flushes the written sectors. Clients can also issue a
+DEV_FLUSH_CACHE device set-status request with an empty status array.
+The PCI transport probes bus 0
+and assigns unconfigured BARs in the board's PCI memory aperture.
