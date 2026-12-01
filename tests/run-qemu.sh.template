@@ -71,6 +71,10 @@ elif QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
         set -- "$@" -append "$boot_prefix"
     fi
 elif QEMU_INITRD_BOOT && [ 'TESTNAME' = virtio-blk ]; then
+    if ! command -v python3 >/dev/null; then
+        echo 'skipping, python3 not found for the VirtIO block test'
+        exit 77
+    fi
     workdir=$(mktemp -d tests/virtio-blk.XXXXXX)
     trap 'rm -rf "$workdir"' EXIT
     virtio_disk="$workdir/writable.img"
@@ -80,6 +84,7 @@ elif QEMU_INITRD_BOOT && [ 'TESTNAME' = virtio-blk ]; then
     truncate -s 128K "$virtio_disk"
     truncate -s 64K "$readonly_disk"
     truncate -s "$((large_records * 512))" "$large_disk"
+    python3 'TEST_SOURCE_DIR/virtio-partitions.py' "$virtio_disk" "$readonly_disk" "$large_disk"
     set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
         -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)' \
         -drive "if=none,id=writable,format=raw,file=$virtio_disk" \
@@ -133,7 +138,10 @@ if which QEMU_BIN >/dev/null ; then
             fi
         }
         check_sector "$virtio_disk" 255 V
-        check_sector "$large_disk" "$((large_records - 1))" L
+        check_sector "$large_disk" "$((large_records - 34))" L
+        check_sector "$virtio_disk" 23 m
+        check_sector "$large_disk" "$((4294967296 + 47))" g
+        check_sector "$large_disk" "$((4294967296 + 79))" h
     fi
 else
     echo "skipping, QEMU_BIN not found"

@@ -52,6 +52,7 @@ EXTRA_DIST += \
 	tests/test-initrd.c \
 	tests/test-smp.c \
 	tests/test-virtio-blk.c \
+	tests/virtio-partitions.py \
 	$(TESTSRC_TESTLIB)
 
 clean-local: $(USER_TESTS_CLEAN)

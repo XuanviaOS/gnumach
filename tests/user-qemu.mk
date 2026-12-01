@@ -313,7 +313,8 @@ tests/test-%: $(TEST_BOOT_DEPENDENCIES) $(srcdir)/tests/run-qemu.sh.template
 		    -e "s/QEMU_FDT_BOOT/$(QEMU_FDT_BOOT)/g"	\
 		    -e "s/QEMU_INITRD_BOOT/$(QEMU_INITRD_BOOT)/g"	\
 		    -e "s/QEMU_MODULE_ADDRESS/$(QEMU_MODULE_ADDRESS)/g"	\
-		    -e "s/QEMU_DEFAULT_CPUS/$(QEMU_SMP_CPUS)/g"	\
+	    -e "s/QEMU_DEFAULT_CPUS/$(QEMU_SMP_CPUS)/g"	\
+	    -e "s|TEST_SOURCE_DIR|$(abs_srcdir)/tests|g"	\
 		    -e "s|GNUMACH_IMAGE|$(GNUMACH)|g"		\
 		    -e "s|XEN_BIN|$(XEN_BIN)|g"				\
 		    -e "s/PLATFORM_XEN/$(PLATFORM_XEN)/g"		\

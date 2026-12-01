@@ -40,7 +40,16 @@ then reads and writes the emulated serial console. This test needs cpio.
 On the same boards, `make run-virtio-blk` attaches writable, read-only,
 and sparse 2 TiB+ disks. It checks geometry, read-only opens, bounds,
 multi-page transfers, and a write at a record number beyond 32 bits. The
-host checks that writes persisted after QEMU exits.
+test also uses Python 3 to create primary MBR and GPT partitions. It checks
+partition-relative reads, writes, and geometry (including GPT entry 128 and
+partitions above 2 TiB), rejects overlapping MBR partitions and an invalid
+GPT checksum, and verifies that disk writes persist after QEMU exits.
+
+Use `vdN` for an entire VirtIO disk or `vdNsM` to access partition M, with
+N starting at zero and M starting at one. Supported layouts are primary MBR
+partitions 1–4 and primary GPT partitions 1–128 with 128-byte entries. The
+driver does not follow extended MBR chains or repair a GPT from its backup.
+Do not edit partition tables while the corresponding devices are open.
 
 For SMP on the four direct-boot boards above, configure with
 `--enable-ncpus=4` and run:
