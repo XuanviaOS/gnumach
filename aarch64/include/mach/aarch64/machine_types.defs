@@ -41,6 +41,15 @@
  * any improvements or extensions that they make and grant Carnegie Mellon
  * the rights to redistribute these changes.
  */
+/*
+ *	File:	mach/machine/machine_types.defs
+ *	Author:	Alessandro Forin
+ *	Date:	7/92
+ *
+ *	Header file for the basic, machine-dependent data types.
+ *	Version for 32 bit architectures.
+ *
+ */
 
 #ifndef	_MACHINE_MACHINE_TYPES_DEFS_
 #define	_MACHINE_MACHINE_TYPES_DEFS_	1

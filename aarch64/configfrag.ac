@@ -16,7 +16,16 @@ dnl USE OF THIS SOFTWARE.
 [case $host_cpu in
   aarch64)]
     AM_CONDITIONAL([HOST_aarch64], [true])
+    AC_DEFINE([MACH_FDT_BOOT], [1], [boot from a flattened device tree])
+    AC_DEFINE([MACH_BOOT_INITRD], [1], [boot a Mach module from an initial ramdisk])
 
+    AC_DEFINE([CPU_L1_SHIFT], [6], [CPU_L1_SHIFT])
+    AS_IF([test "$mach_ncpus" != 1],
+      [AC_MSG_ERROR([the AArch64 port currently supports one CPU])])
+    AS_IF([test "x$enable_user32" = xyes],
+      [AC_MSG_ERROR([the AArch64 port requires 64-bit userspace])])
+    AS_IF([test "x$enable_kdb" = xyes],
+      [AC_MSG_ERROR([the AArch64 port does not yet support DDB])])
     [
     # Does the architecture provide machine-specific interfaces?
     mach_machine_routines=1
