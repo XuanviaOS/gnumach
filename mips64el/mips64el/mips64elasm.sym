@@ -1,0 +1,12 @@
+#include <kern/thread.h>
+#include <mips64el/percpu.h>
+
+expr VM_MAX_USER_ADDRESS USER_LIMIT
+expr &STACK_CONTEXT(0)->ra STACK_CONTEXT_OFFSET
+offset percpu pc active_stack
+offset mips64el_thread_state mts lo
+offset mips64el_thread_state mts hi
+offset mips64el_thread_state mts pc
+offset mips64el_float_state mfs fcsr
+offset mips64el_trap_frame mtf status
+size mips64el_trap_frame mtf

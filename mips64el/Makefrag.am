@@ -1,0 +1,72 @@
+EXTRA_DIST += mips64el/ldscript
+
+if HOST_mips64el
+
+libkernel_a_SOURCES += \
+	chips/busses.c \
+	device/cirbuf.c \
+	device/ns16550.c \
+	device/ns16550.h \
+	device/ramdisk.c \
+	device/ramdisk.h \
+	device/virtio_blk.c \
+	device/virtio_blk.h \
+	mips64el/mips64el/ast.h \
+	mips64el/mips64el/autoconf.c \
+	mips64el/mips64el/autoconf.h \
+	mips64el/mips64el/boot.S \
+	mips64el/mips64el/conf.c \
+	mips64el/mips64el/cons_conf.c \
+	mips64el/mips64el/cpu_number.h \
+	mips64el/mips64el/db_machdep.h \
+	mips64el/mips64el/ipl.h \
+	mips64el/mips64el/lock.h \
+	mips64el/mips64el/locore.S \
+	mips64el/mips64el/locore.h \
+	mips64el/mips64el/loose_ends.h \
+	mips64el/mips64el/mach_param.h \
+	mips64el/mips64el/model_dep.c \
+	mips64el/mips64el/model_dep.h \
+	mips64el/mips64el/mp_desc.h \
+	mips64el/mips64el/pcb.c \
+	mips64el/mips64el/pcb.h \
+	mips64el/mips64el/percpu.c \
+	mips64el/mips64el/percpu.h \
+	mips64el/mips64el/pmap.c \
+	mips64el/mips64el/pmap.h \
+	mips64el/mips64el/proc_reg.h \
+	mips64el/mips64el/setjmp.h \
+	mips64el/mips64el/smp.h \
+	mips64el/mips64el/spl.h \
+	kern/generic_string.c \
+	mips64el/mips64el/task.h \
+	mips64el/mips64el/thread.h \
+	mips64el/mips64el/trap.c \
+	mips64el/mips64el/trap.h \
+	mips64el/mips64el/vm_param.h \
+	mips64el/mips64el/xpr.h
+
+nodist_libkernel_a_SOURCES += mips64el/mips64el/mips64elasm.h
+
+include_mach_mips64eldir = $(includedir)/mach/mips64el
+include_mach_mips64el_HEADERS = \
+	mips64el/include/mach/mips64el/asm.h \
+	mips64el/include/mach/mips64el/boolean.h \
+	mips64el/include/mach/mips64el/exception.h \
+	mips64el/include/mach/mips64el/kern_return.h \
+	mips64el/include/mach/mips64el/machine_types.defs \
+	mips64el/include/mach/mips64el/syscall_sw.h \
+	mips64el/include/mach/mips64el/thread_status.h \
+	mips64el/include/mach/mips64el/vm_param.h \
+	mips64el/include/mach/mips64el/vm_types.h
+include_mach_mips64el_execdir = $(include_mach_mips64eldir)/exec
+include_mach_mips64el_exec_HEADERS = mips64el/include/mach/mips64el/exec/elf.h
+EXTRA_DIST += mips64el/mips64el/mips64elasm.sym
+
+MIPS_ABI_FLAGS = -mabi=64 -march=mips64r2 -msoft-float
+MIPS_KERNEL_FLAGS = $(MIPS_ABI_FLAGS) -mno-abicalls -msym32 -G0 -fno-pic -fno-pie
+AM_CFLAGS += $(MIPS_KERNEL_FLAGS)
+AM_CCASFLAGS += $(MIPS_KERNEL_FLAGS)
+gnumach_LINKFLAGS += -T '$(srcdir)'/mips64el/ldscript
+
+endif

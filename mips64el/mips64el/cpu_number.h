@@ -1,0 +1,3 @@
+#ifndef _MIPS64EL_CPU_NUMBER_H_
+#define _MIPS64EL_CPU_NUMBER_H_
+#endif

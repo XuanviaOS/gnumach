@@ -1,0 +1,10 @@
+AM_CONDITIONAL([HOST_mips64el], [test "$host_cpu" = mips64el])
+AS_IF([test "$host_platform" = malta], [
+  AC_DEFINE([MACH_MALTA_BOOT], [1], [boot using the Malta YAMON interface])
+  AC_DEFINE([MACH_BOOT_INITRD], [1], [boot a Mach module from an initial ramdisk])
+  AC_DEFINE([CPU_L1_SHIFT], [5], [CPU_L1_SHIFT])
+  AC_DEFINE([NNS16550], [1], [number of NS16550 UART devices])
+  AS_IF([test "$mach_ncpus" != 1 || test "x$enable_kdb" = xyes ||
+         test "x$enable_user32" = xyes],
+    [AC_MSG_ERROR([MIPS64EL Malta currently requires one CPU, native userspace and DDB disabled])])
+])
