@@ -66,6 +66,9 @@
 
 struct machine_info	machine_info;
 struct machine_slot	machine_slot[NCPUS];
+#if NCPUS > 1 && MACH_HOST
+boolean_t smp_default_pset;
+#endif
 
 queue_head_t	action_queue;	/* assign/shutdown queue */
 def_simple_lock_data(,action_lock);
@@ -96,7 +99,7 @@ void cpu_up(int cpu)
 	ms->running = TRUE;
 	machine_info.avail_cpus++;
 #if	MACH_HOST
-	if (cpu != 0)
+	if (cpu != master_cpu && !smp_default_pset)
 		pset_add_processor(slave_pset, processor);
 	else
 #endif

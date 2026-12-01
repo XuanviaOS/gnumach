@@ -82,6 +82,26 @@ boolean_t reboot_on_panic = TRUE;
 /* XX */
 extern char *kernel_cmdline;
 
+#if NCPUS > 1 && MACH_HOST
+static boolean_t
+boot_has_default_pset(const char *line)
+{
+	static const char option[] = "mach-smp=default";
+	const size_t length = sizeof(option) - 1;
+
+	while (*line) {
+		if (strncmp(line, option, length) == 0 &&
+		    (line[length] == '\0' || line[length] == ' '))
+			return TRUE;
+		while (*line && *line != ' ')
+			line++;
+		while (*line == ' ')
+			line++;
+	}
+	return FALSE;
+}
+#endif
+
 /*
  *	Running in virtual memory, on the interrupt stack.
  *	Does not return.  Dispatches initial thread.
@@ -245,6 +265,9 @@ void start_kernel_threads(void)
 	/*
 	 *	Allow other CPUs to run.
 	 */
+#if MACH_HOST
+	smp_default_pset = boot_has_default_pset(kernel_cmdline);
+#endif
 	start_other_cpus();
 #endif	/* NCPUS > 1 */
 

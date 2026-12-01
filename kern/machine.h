@@ -35,6 +35,9 @@
  *  online.
  */
 extern void cpu_up (int);
+#if NCPUS > 1 && MACH_HOST
+extern boolean_t smp_default_pset;
+#endif
 
 /*
  *  processor_assign() changes the processor set that a processor is
