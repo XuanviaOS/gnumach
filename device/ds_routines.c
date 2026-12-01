@@ -334,9 +334,9 @@ io_return_t
 ds_device_intr_register (device_t dev, int id,
                          int flags, ipc_port_t receive_port)
 {
-#if defined(MACH_XEN)
+#if !MACH_LEGACY_IRQ
   return D_INVALID_OPERATION;
-#else /* MACH_XEN */
+#else
   kern_return_t err;
   mach_device_t mdev;
 
@@ -371,15 +371,15 @@ ds_device_intr_register (device_t dev, int id,
       ip_reference (receive_port);
     }
   return err;
-#endif /* MACH_XEN */
+#endif
 }
 
 kern_return_t
 ds_device_intr_ack (device_t dev, ipc_port_t receive_port)
 {
-#if defined(MACH_XEN)
+#if !MACH_LEGACY_IRQ
   return D_INVALID_OPERATION;
-#else /* MACH_XEN */
+#else
   mach_device_t mdev;
   kern_return_t ret;
 
@@ -399,7 +399,7 @@ ds_device_intr_ack (device_t dev, ipc_port_t receive_port)
     ipc_port_release_send(receive_port);
 
   return ret;
-#endif /* MACH_XEN */
+#endif
 }
 
 boolean_t

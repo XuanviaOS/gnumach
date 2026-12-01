@@ -19,7 +19,9 @@
 #include <device/notify.h>
 #include <kern/printf.h>
 #include <machine/spl.h>
+#if MACH_LEGACY_IRQ
 #include <machine/irq.h>
+#endif
 #include <ipc/ipc_space.h>
 #include <device/irq_status.h>
 
@@ -34,7 +36,7 @@ io_return_t irqgetstat(
 
   switch (flavor)
     {
-#ifndef MACH_XEN
+#if MACH_LEGACY_IRQ
       case IRQGETPICMODE:
         *data = pic_mode;
         *count = 1;
@@ -48,7 +50,7 @@ io_return_t irqgetstat(
   return (result);
 }
 
-#ifndef MACH_XEN
+#if MACH_LEGACY_IRQ
 
 def_simple_lock_irq_data(static, intr_lock)
 
@@ -413,4 +415,4 @@ deliver_intr (int id, ipc_port_t dst_port)
   return TRUE;
 }
 
-#endif	/* MACH_XEN */
+#endif	/* MACH_LEGACY_IRQ */

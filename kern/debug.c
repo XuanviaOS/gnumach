@@ -88,7 +88,7 @@ void SoftDebugger(const char *message)
 	asm("ta 0x81");
 #endif	/* sun4 */
 
-#if	defined(mips ) || defined(i860) || defined(alpha)
+#if MACH_KDB && (defined(mips) || defined(i860) || defined(alpha))
 	gimmeabreak();
 #endif
 

@@ -84,6 +84,9 @@ mach_machine_routines=${mach_machine_routines-0}
 AC_DEFINE_UNQUOTED([MACH_MACHINE_ROUTINES], [$mach_machine_routines],
   [MACH_MACHINE_ROUTINES])
 
+AS_IF([test "$host_platform" = at],
+  [AC_DEFINE([MACH_LEGACY_IRQ], [1], [use the PC IRQ device interface])])
+
 # MP debugging.  Use alternate locking routines to detect deadlocks.  Used in
 # `kern/lock_mon.c'.
 AC_DEFINE([MACH_MP_DEBUG], [0], [MACH_MP_DEBUG])

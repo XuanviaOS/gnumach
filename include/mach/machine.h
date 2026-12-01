@@ -111,6 +111,8 @@ extern struct machine_slot	machine_slot[NCPUS];
 #define CPU_TYPE_POWERPC	((cpu_type_t) 20)
 #define CPU_TYPE_X86_64		((cpu_type_t) 21)
 #define CPU_TYPE_ARM64		((cpu_type_t) 22)	/* AArch64-capable ARM */
+#define CPU_TYPE_RISCV64	((cpu_type_t) 23)
+#define CPU_TYPE_LOONGARCH64	((cpu_type_t) 24)
 
 /*
  *	Machine subtypes (these are defined here, instead of in a machine
@@ -193,6 +195,7 @@ extern struct machine_slot	machine_slot[NCPUS];
 #define CPU_SUBTYPE_MIPS_R2000	((cpu_subtype_t) 5)
 #define CPU_SUBTYPE_MIPS_R3000a	((cpu_subtype_t) 6)	/* 3max */
 #define CPU_SUBTYPE_MIPS_R3000	((cpu_subtype_t) 7)
+#define CPU_SUBTYPE_MIPS_64R2	((cpu_subtype_t) 8)
 
 /*
  * 	MC68030 subtypes.

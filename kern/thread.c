@@ -65,6 +65,7 @@
 #include <kern/mach_clock.h>
 #include <string.h>
 #include <vm/vm_kern.h>
+#include <vm/vm_page.h>
 #include <vm/vm_user.h>
 #include <ipc/ipc_kmsg.h>
 #include <ipc/ipc_port.h>
@@ -75,7 +76,9 @@
 #include <machine/thread.h>		/* for MACHINE_STACK */
 
 struct kmem_cache thread_cache;
-struct kmem_cache thread_stack_cache;
+#ifndef KERNEL_STACK_DIRECTMAP
+static struct kmem_cache thread_stack_cache;
+#endif
 
 queue_head_t		reaper_queue;
 def_simple_lock_data(static,	reaper_lock)
@@ -201,8 +204,17 @@ kern_return_t stack_alloc(
 	(void) splx(s);
 
 	if (stack == 0) {
+#ifdef KERNEL_STACK_DIRECTMAP
+		vm_page_t pages;
+
+		pages = vm_page_grab_contig(KERNEL_STACK_SIZE, VM_PAGE_DIRECTMAP);
+		if (pages == VM_PAGE_NULL)
+			return KERN_RESOURCE_SHORTAGE;
+		stack = phystokv(vm_page_to_pa(pages));
+#else
 		stack = kmem_cache_alloc(&thread_stack_cache);
 		assert(stack != 0);
+#endif
 #if	MACH_DEBUG
 		stack_init(stack);
 #endif	/* MACH_DEBUG */
@@ -263,7 +275,12 @@ void stack_collect(void)
 #if	MACH_DEBUG
 		stack_finalize(stack);
 #endif	/* MACH_DEBUG */
+#ifdef KERNEL_STACK_DIRECTMAP
+		vm_page_free_contig(vm_page_lookup_pa(stack - DIRECT_MAP_VA_BASE),
+		                    KERNEL_STACK_SIZE);
+#else
 		kmem_cache_free(&thread_stack_cache, stack);
+#endif
 
 		s = splsched();
 		stack_lock();
@@ -297,6 +314,7 @@ void thread_init(void)
 {
 	kmem_cache_init(&thread_cache, "thread", sizeof(struct thread), 0,
 			NULL, 0);
+#ifndef KERNEL_STACK_DIRECTMAP
 	/*
 	 *	Kernel stacks should be naturally aligned,
 	 *	so that it is easy to find the starting/ending
@@ -305,6 +323,7 @@ void thread_init(void)
 	kmem_cache_init(&thread_stack_cache, "thread_stack",
 			KERNEL_STACK_SIZE, KERNEL_STACK_SIZE,
 			NULL, 0);
+#endif
 
 	/*
 	 *	Fill in a template thread for fast initialization.

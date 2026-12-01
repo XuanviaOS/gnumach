@@ -29,6 +29,7 @@
 
 #include <mach/boolean.h>
 #include <mach/thread_switch.h>
+#include <device/cons.h>
 #include <ipc/ipc_port.h>
 #include <ipc/ipc_space.h>
 #include <kern/counters.h>
@@ -42,6 +43,7 @@
 #include <kern/ipc_sched.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <machine/locore.h>
 #include <machine/spl.h>	/* for splsched */
 
 #if	MACH_FIXPRI
@@ -379,6 +381,11 @@ thread_depress_abort(thread_t thread)
 void
 mach_print(const char *s)
 {
-	printf("%s", s);
+	char c;
+
+	while (copyin(s, &c, sizeof(c)) == 0 && c != '\0') {
+		cnputc(c);
+		s++;
+	}
 }
 #endif /* MACH_KDB */
