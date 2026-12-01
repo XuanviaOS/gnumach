@@ -18,6 +18,7 @@ int virtio_blk_getstat(dev_t dev, dev_flavor_t flavor, dev_status_t status,
 int virtio_blk_setstat(dev_t dev, dev_flavor_t flavor, dev_status_t status,
                        mach_msg_type_number_t count);
 int virtio_blk_info(dev_t dev, int flavor, int *info);
+boolean_t virtio_blk_lookup_unit(int unit, const char *suffix, int *minor);
 
 #define VIRTIO_BLK_DEV_OPS { \
     .d_name = "vd", \
@@ -32,6 +33,7 @@ int virtio_blk_info(dev_t dev, int flavor, int *info);
     .d_reset = nulldev_reset, \
     .d_port_death = nulldev_portdeath, \
     .d_dev_info = virtio_blk_info, \
+    .d_lookup_unit = virtio_blk_lookup_unit, \
   }
 
 #endif

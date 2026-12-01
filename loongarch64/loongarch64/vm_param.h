@@ -14,6 +14,7 @@
 
 #define DIRECT_MAP_VA_BASE 0x9000000000000000UL
 #define UNCACHED_MAP_VA_BASE 0x8000000000000000UL
+#define phystokv_uncached(pa) (UNCACHED_MAP_VA_BASE + (vm_offset_t)(pa))
 #define phystokv(pa) (DIRECT_MAP_VA_BASE + (vm_offset_t)(pa))
 #define VM_PAGE_DMA_LIMIT DECL_CONST(0x1000000, UL)
 #define VM_PAGE_DMA32_LIMIT DECL_CONST(0x100000000, UL)

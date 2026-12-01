@@ -156,6 +156,8 @@ boolean_t dev_name_lookup(
 	     */
 	    while ((c = *cp) != '\0' &&
 		    c >= '0' && c <= '9') {
+		if (j > (__INT_MAX__ - (c - '0')) / 10)
+		    return FALSE;
 		j = j * 10 + (c - '0');
 		cp++;
 	    }
@@ -187,6 +189,8 @@ boolean_t dev_name_lookup(
 	}
 
 	*ops = dev;
+	if (dev->d_lookup_unit)
+	    return dev->d_lookup_unit(j, cp, unit);
 	*unit = j;
 
 	/*

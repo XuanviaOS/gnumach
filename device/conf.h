@@ -62,6 +62,7 @@ struct dev_ops {
 	int		d_subdev;	/* number of sub-devices per
 					   unit */
 	int		(*d_dev_info)(dev_t, int, int*); /* driver info for kernel */
+	boolean_t	(*d_lookup_unit)(int, const char *, int *);
 };
 typedef struct dev_ops *dev_ops_t;
 

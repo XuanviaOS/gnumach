@@ -35,6 +35,9 @@ enum {
   DESC_NEXT = 1, DESC_WRITE = 2, AVAIL_NO_INTERRUPT = 1,
   BLK_IN = 0, BLK_OUT = 1, BLK_FLUSH = 4,
   QUEUE_SIZE = 4, SECTOR_SIZE = 512, MAX_DISKS = 4, IO_TIMEOUT_SECONDS = 5,
+  MAX_SLICES = 128, MINORS_PER_DISK = MAX_SLICES + 1,
+  MBR_ENTRIES = 4, MBR_ENTRY_OFFSET = 446, MBR_ENTRY_SIZE = 16,
+  GPT_HEADER_MIN = 92, GPT_ENTRY_SIZE = 128, GPT_MAX_ENTRIES = 4096,
 };
 
 struct descriptor {
@@ -70,6 +73,11 @@ struct queue {
 _Static_assert(sizeof(struct queue) <= PAGE_SIZE, "VirtIO queue spans pages");
 _Static_assert(PAGE_SIZE % SECTOR_SIZE == 0, "unaligned VirtIO data buffer");
 
+struct block_slice {
+  uint64_t start;
+  uint64_t count;
+};
+
 struct virtio_disk {
   volatile uint32_t *regs;
   volatile uint8_t *common;
@@ -84,6 +92,7 @@ struct virtio_disk {
   phys_addr_t bounce_phys;
   struct lock lock;
   uint64_t sectors;
+  struct block_slice slices[MAX_SLICES];
   uint16_t index;
   boolean_t readonly;
   boolean_t failed;
@@ -349,6 +358,7 @@ enum {
   PCI_COMMAND_INTX_DISABLE = 0x400, PCI_STATUS_CAP_LIST = 0x00100000,
   PCI_BAR_IO = 1, PCI_BAR_TYPE_MASK = 6, PCI_BAR_64 = 4,
   PCI_CAP_VENDOR = 9, PCI_VIRTIO_BLK = 0x10421af4,
+  PCI_VIRTIO_BLK_TRANSITIONAL = 0x10011af4,
   CAP_COMMON = 1, CAP_NOTIFY = 2, CAP_ISR = 3, CAP_DEVICE = 4,
   BAR_COUNT = 6,
 };
@@ -465,7 +475,7 @@ pci_find_caps(struct pci_window *window, unsigned int function,
       size = window->read_config(function, cap + 12);
       if (offset >= bars[bar].size || size > bars[bar].size - offset)
         return FALSE;
-      caps[type].base = (void *)(UNCACHED_MAP_VA_BASE + bars[bar].base + offset);
+      caps[type].base = (void *)phystokv_uncached(bars[bar].base + offset);
       caps[type].size = size;
       if (type == CAP_NOTIFY)
         caps[type].multiplier = window->read_config(function, cap + 16);
@@ -492,9 +502,10 @@ virtio_blk_pci_init(uint32_t (*read_config)(unsigned int, unsigned int),
   for (function = 0; function < 256 && disk_count < MAX_DISKS; ++function) {
     struct pci_cap caps[CAP_DEVICE + 1] = { 0 };
     struct virtio_disk *disk = &disks[disk_count];
+    uint32_t device = read_config(function, 0);
     uint32_t command;
 
-    if (read_config(function, 0) != PCI_VIRTIO_BLK)
+    if (device != PCI_VIRTIO_BLK && device != PCI_VIRTIO_BLK_TRANSITIONAL)
       continue;
     command = read_config(function, PCI_COMMAND);
     if (!(command & PCI_STATUS_CAP_LIST))
@@ -573,19 +584,239 @@ fail:
   return D_IO_ERROR;
 }
 
+static uint32_t
+read_le32(const uint8_t *data)
+{
+  return data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16 |
+         (uint32_t)data[3] << 24;
+}
+
+static uint64_t
+read_le64(const uint8_t *data)
+{
+  return read_le32(data) | (uint64_t)read_le32(data + 4) << 32;
+}
+
+static uint32_t
+crc32_update(uint32_t crc, const uint8_t *data, size_t size)
+{
+  while (size--) {
+    crc ^= *data++;
+    for (unsigned int bit = 0; bit < 8; ++bit)
+      crc = (crc >> 1) ^ (UINT32_C(0xedb88320) & -(crc & 1));
+  }
+  return crc;
+}
+
+static boolean_t
+slices_overlap(struct block_slice left, struct block_slice right)
+{
+  return left.start < right.start + right.count &&
+         right.start < left.start + left.count;
+}
+
+static boolean_t
+gpt_entry(const uint8_t *entry, uint64_t first, uint64_t last,
+          struct block_slice *slice)
+{
+  uint64_t end = read_le64(entry + 40);
+
+  if (!(read_le64(entry) | read_le64(entry + 8))) {
+    *slice = (struct block_slice){0};
+    return TRUE;
+  }
+  slice->start = read_le64(entry + 32);
+  if (slice->start < first || end > last || end < slice->start)
+    return FALSE;
+  slice->count = end - slice->start + 1;
+  return TRUE;
+}
+
+static int
+find_gpt_slice(struct virtio_disk *disk, unsigned int number,
+               struct block_slice *slice)
+{
+  uint8_t *data = disk->bounce;
+  uint32_t header_size, header_crc, entries, entries_crc;
+  uint64_t first, last, table, table_sectors;
+  const unsigned int entries_per_sector = SECTOR_SIZE / GPT_ENTRY_SIZE;
+  uint32_t crc = UINT32_MAX;
+  int result;
+
+  result = submit(disk, BLK_IN, 1, SECTOR_SIZE);
+  if (result != D_SUCCESS)
+    return result;
+  header_size = read_le32(data + 12);
+  header_crc = read_le32(data + 16);
+  if (memcmp(data, "EFI PART", 8) || read_le32(data + 8) != 0x10000 ||
+      header_size < GPT_HEADER_MIN || header_size > SECTOR_SIZE ||
+      read_le32(data + 20) != 0 || read_le64(data + 24) != 1 ||
+      read_le64(data + 32) != disk->sectors - 1)
+    return D_NO_SUCH_DEVICE;
+  memset(data + 16, 0, 4);
+  if (~crc32_update(UINT32_MAX, data, header_size) != header_crc)
+    return D_NO_SUCH_DEVICE;
+
+  first = read_le64(data + 40);
+  last = read_le64(data + 48);
+  table = read_le64(data + 72);
+  entries = read_le32(data + 80);
+  entries_crc = read_le32(data + 88);
+  table_sectors = (entries + (uint64_t)entries_per_sector - 1) /
+                  entries_per_sector;
+  if (read_le32(data + 84) != GPT_ENTRY_SIZE || entries < number ||
+      entries > GPT_MAX_ENTRIES || table < 2 || first <= table ||
+      table_sectors > first - table || first > last ||
+      last >= disk->sectors - 1 || table_sectors >= disk->sectors - 1 - last)
+    return D_NO_SUCH_DEVICE;
+
+  --number;
+  result = submit(disk, BLK_IN, table + number / entries_per_sector,
+                  SECTOR_SIZE);
+  if (result != D_SUCCESS)
+    return result;
+  if (!gpt_entry(data + number % entries_per_sector * GPT_ENTRY_SIZE,
+                 first, last, slice) || !slice->count)
+    return D_NO_SUCH_DEVICE;
+
+  for (unsigned int index = 0; index < entries; ) {
+    unsigned int in_sector = entries - index;
+
+    if (in_sector > entries_per_sector)
+      in_sector = entries_per_sector;
+    result = submit(disk, BLK_IN, table + index / entries_per_sector,
+                    SECTOR_SIZE);
+    if (result != D_SUCCESS)
+      return result;
+    crc = crc32_update(crc, data, in_sector * GPT_ENTRY_SIZE);
+    for (unsigned int offset = 0; offset < in_sector; ++offset, ++index) {
+      struct block_slice other;
+
+      if (!gpt_entry(data + offset * GPT_ENTRY_SIZE, first, last, &other))
+        return D_NO_SUCH_DEVICE;
+      if (index == number) {
+        if (other.start != slice->start || other.count != slice->count)
+          return D_NO_SUCH_DEVICE;
+      } else if (other.count && slices_overlap(*slice, other))
+        return D_NO_SUCH_DEVICE;
+    }
+  }
+
+  return ~crc == entries_crc ? D_SUCCESS : D_NO_SUCH_DEVICE;
+}
+
+static int
+find_slice(struct virtio_disk *disk, unsigned int number,
+           struct block_slice *slice)
+{
+  uint8_t *data = disk->bounce;
+  const uint8_t *entries = data + MBR_ENTRY_OFFSET;
+  int result = submit(disk, BLK_IN, 0, SECTOR_SIZE);
+
+  if (result != D_SUCCESS)
+    return result;
+  if (data[510] != 0x55 || data[511] != 0xaa)
+    return D_NO_SUCH_DEVICE;
+  for (unsigned int index = 0; index < MBR_ENTRIES; ++index)
+    if (entries[index * MBR_ENTRY_SIZE + 4] == 0xee)
+      return disk->sectors > 1 ? find_gpt_slice(disk, number, slice)
+                              : D_NO_SUCH_DEVICE;
+  if (number > MBR_ENTRIES)
+    return D_NO_SUCH_DEVICE;
+
+  for (unsigned int index = 0; index < MBR_ENTRIES; ++index) {
+    const uint8_t *entry = entries + index * MBR_ENTRY_SIZE;
+    unsigned int type = entry[4];
+    struct block_slice range = {read_le32(entry + 8), read_le32(entry + 12)};
+
+    if (index + 1 == number) {
+      if (!type || type == 0x05 || type == 0x0f || type == 0x85 ||
+          (entry[0] != 0 && entry[0] != 0x80) || !range.start ||
+          !range.count || range.start >= disk->sectors ||
+          range.count > disk->sectors - range.start)
+        return D_NO_SUCH_DEVICE;
+      *slice = range;
+      break;
+    }
+  }
+  for (unsigned int index = 0; index < MBR_ENTRIES; ++index) {
+    const uint8_t *entry = entries + index * MBR_ENTRY_SIZE;
+    struct block_slice range = {read_le32(entry + 8), read_le32(entry + 12)};
+
+    if (index + 1 != number && entry[4] && range.count &&
+        slices_overlap(*slice, range))
+      return D_NO_SUCH_DEVICE;
+  }
+  return D_SUCCESS;
+}
+
+boolean_t
+virtio_blk_lookup_unit(int unit, const char *suffix, int *minor)
+{
+  unsigned int slice = 0;
+
+  if ((unsigned int)unit >= disk_count)
+    return FALSE;
+  if (*suffix) {
+    if (*suffix++ != 's' || *suffix < '1' || *suffix > '9')
+      return FALSE;
+    for (; *suffix >= '0' && *suffix <= '9'; ++suffix) {
+      slice = slice * 10 + (*suffix - '0');
+      if (slice > MAX_SLICES)
+        return FALSE;
+    }
+    if (*suffix)
+      return FALSE;
+  }
+  *minor = unit * MINORS_PER_DISK + slice;
+  return TRUE;
+}
+
+static struct block_slice
+disk_slice(struct virtio_disk *disk, dev_t dev)
+{
+  unsigned int number = dev % MINORS_PER_DISK;
+  struct block_slice slice = {0, disk->sectors};
+
+  if (number) {
+    lock_read(&disk->lock);
+    slice = disk->slices[number - 1];
+    lock_done(&disk->lock);
+  }
+  return slice;
+}
+
 int
 virtio_blk_open(dev_t dev, int mode, io_req_t ior)
 {
-  if ((unsigned int)dev >= disk_count)
+  unsigned int unit = (unsigned int)dev / MINORS_PER_DISK;
+  unsigned int number = dev % MINORS_PER_DISK;
+  struct virtio_disk *disk;
+  struct block_slice slice;
+  int result;
+
+  if (unit >= disk_count)
     return D_NO_SUCH_DEVICE;
-  return (mode & D_WRITE) && disks[dev].readonly ? D_READ_ONLY : D_SUCCESS;
+  disk = &disks[unit];
+  if ((mode & D_WRITE) && disk->readonly)
+    return D_READ_ONLY;
+  if (!number)
+    return D_SUCCESS;
+
+  lock_write(&disk->lock);
+  result = find_slice(disk, number, &slice);
+  if (result == D_SUCCESS)
+    disk->slices[number - 1] = slice;
+  lock_done(&disk->lock);
+  return result;
 }
 
 int
 virtio_blk_getstat(dev_t dev, dev_flavor_t flavor, dev_status_t status,
                    mach_msg_type_number_t *count)
 {
-  uint64_t size = disks[dev].sectors;
+  struct virtio_disk *disk = &disks[dev / MINORS_PER_DISK];
+  uint64_t size = disk_slice(disk, dev).count;
 
   switch (flavor) {
   case DEV_GET_SIZE:
@@ -616,7 +847,7 @@ int
 virtio_blk_setstat(dev_t dev, dev_flavor_t flavor, dev_status_t status,
                    mach_msg_type_number_t count)
 {
-  struct virtio_disk *disk = &disks[dev];
+  struct virtio_disk *disk = &disks[dev / MINORS_PER_DISK];
   int result;
 
   if (flavor != DEV_FLUSH_CACHE)
@@ -644,20 +875,22 @@ virtio_blk_info(dev_t dev, int flavor, int *info)
 int
 virtio_blk_read(dev_t dev, io_req_t ior)
 {
-  struct virtio_disk *disk = &disks[dev];
+  struct virtio_disk *disk = &disks[dev / MINORS_PER_DISK];
+  struct block_slice slice = disk_slice(disk, dev);
   uint64_t sector = ior->io_recnum;
   uint64_t capacity;
   size_t left;
   size_t done = 0;
   int result;
 
-  if (sector >= disk->sectors)
+  if (sector >= slice.count)
     return D_INVALID_RECNUM;
   if (ior->io_count < 0)
     return D_INVALID_SIZE;
   if (ior->io_count == 0)
     return D_SUCCESS;
-  capacity = (disk->sectors - sector) * SECTOR_SIZE;
+  capacity = (slice.count - sector) * SECTOR_SIZE;
+  sector += slice.start;
   left = ior->io_count;
   if (left > capacity)
     left = capacity;
@@ -686,7 +919,8 @@ virtio_blk_read(dev_t dev, io_req_t ior)
 int
 virtio_blk_write(dev_t dev, io_req_t ior)
 {
-  struct virtio_disk *disk = &disks[dev];
+  struct virtio_disk *disk = &disks[dev / MINORS_PER_DISK];
+  struct block_slice slice = disk_slice(disk, dev);
   uint64_t sector = ior->io_recnum;
   boolean_t wait;
   size_t done = 0;
@@ -694,13 +928,14 @@ virtio_blk_write(dev_t dev, io_req_t ior)
 
   if (disk->readonly)
     return D_READ_ONLY;
-  if (sector >= disk->sectors)
+  if (sector >= slice.count)
     return D_INVALID_RECNUM;
   if (ior->io_count < 0 || ior->io_count % SECTOR_SIZE ||
-      (uint64_t)ior->io_count / SECTOR_SIZE > disk->sectors - sector)
+      (uint64_t)ior->io_count / SECTOR_SIZE > slice.count - sector)
     return D_INVALID_SIZE;
   if (ior->io_count == 0)
     return D_SUCCESS;
+  sector += slice.start;
   result = device_write_get(ior, &wait);
   if (result != D_SUCCESS)
     return result;
