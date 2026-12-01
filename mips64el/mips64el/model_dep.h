@@ -8,8 +8,8 @@
 extern boolean_t mips_has_userlocal;
 extern boolean_t mips_has_fpu;
 
-void mips_boot(unsigned long argc, const int32_t *argv,
-               const int32_t *envp, phys_addr_t ram_size);
+boolean_t mips_boot(unsigned long argc, vm_offset_t argv, vm_offset_t platform_data,
+                    phys_addr_t ram_size);
 void machine_init(void);
 void machine_idle(int cpu);
 void machine_relax(void);

@@ -15,6 +15,12 @@
 
 #define DIRECT_MAP_VA_BASE 0xffffffff80000000UL
 #define UNCACHED_MAP_VA_BASE 0xffffffffa0000000UL
+#define XKPHYS_UNCACHED_BASE 0x9000000000000000UL
+static inline vm_offset_t
+phystokv_uncached(phys_addr_t pa)
+{
+  return (pa < 0x20000000UL ? UNCACHED_MAP_VA_BASE : XKPHYS_UNCACHED_BASE) + pa;
+}
 #define phystokv(pa) (DIRECT_MAP_VA_BASE + (vm_offset_t)(pa))
 #define VM_PAGE_DMA_LIMIT DECL_CONST(0x1000000, UL)
 #define VM_PAGE_DMA32_LIMIT DECL_CONST(0x100000000, UL)

@@ -104,7 +104,7 @@ extern vm_offset_t kernel_virtual_end;
 #define pmap_attribute(pmap, addr, size, attr, value)		\
 	(KERN_INVALID_ADDRESS)
 
-extern void pmap_bootstrap(phys_addr_t ram_end);
+extern void pmap_bootstrap(phys_addr_t ram_start, phys_addr_t ram_end);
 extern void mips_tlb_init(void);
 #if NCPUS > 1
 extern void mips_pmap_online(void);

@@ -20,9 +20,9 @@ ENTRY(_start)
   nop
   dla $29, .Lboot_stack_top
   move $30, $0
-  sll $5, $5, 0
-  sll $6, $6, 0
   jal mips_boot
+  nop
+  beqz $2, .Lpark
   nop
   jal setup_main
   nop

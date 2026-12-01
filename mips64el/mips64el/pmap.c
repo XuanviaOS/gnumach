@@ -436,12 +436,14 @@ mips_tlb_load(pmap_t pmap, vm_offset_t va)
 }
 
 void
-pmap_bootstrap(phys_addr_t ram_end)
+pmap_bootstrap(phys_addr_t ram_start, phys_addr_t ram_end)
 {
 	phys_addr_t root;
 
 	vm_page_load(VM_PAGE_SEG_DIRECTMAP, 0, ram_end);
 	heap_start = round_page((vm_offset_t)&_end - DIRECT_MAP_VA_BASE);
+	if (heap_start < ram_start)
+		heap_start = round_page(ram_start);
 	heap_end = trunc_page(ram_end);
 	if (bootstrap_initrd.mod_start < bootstrap_initrd.mod_end)
 		pmap_exclude_from_bootstrap_heap(bootstrap_initrd.mod_start,

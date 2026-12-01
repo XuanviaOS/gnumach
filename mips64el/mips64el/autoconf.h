@@ -28,4 +28,6 @@
 #include <mach/std_types.h>
 #include <chips/busses.h>
 
+void mips_configure_loongson3_virt_console(void);
+
 #endif /* _AUTOCONF_H_ */
