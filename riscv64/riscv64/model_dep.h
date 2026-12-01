@@ -20,5 +20,10 @@ void halt_all_cpus(boolean_t reboot) __attribute__((noreturn));
 vm_offset_t timemmap(dev_t dev, vm_offset_t off, vm_prot_t prot);
 vm_offset_t memmmap(dev_t dev, vm_offset_t off, vm_prot_t prot);
 void riscv_timer_interrupt(boolean_t user, vm_offset_t pc, boolean_t basepri);
+#if NCPUS > 1
+unsigned long riscv_kernel_satp(void);
+void riscv_ast_interrupt(void);
+void riscv_remote_tlb_flush(vm_offset_t address, vm_size_t size);
+#endif
 
 #endif

@@ -6,6 +6,10 @@ expr VM_MAX_USER_ADDRESS USER_LIMIT
 expr &STACK_CONTEXT(0)->ra STACK_CONTEXT_OFFSET
 offset thread th pcb
 offset percpu pc active_stack
+#if NCPUS > 1
+offset percpu pc shutdown_stack
+#endif
+offset thread th swap_func
 offset riscv64_thread_state rts pc
 offset riscv64_float_state rfs fcsr
 offset riscv64_trap_frame rtf status

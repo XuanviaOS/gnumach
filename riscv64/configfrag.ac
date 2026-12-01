@@ -4,7 +4,7 @@ AS_IF([test "$host_cpu" = riscv64], [
   AC_DEFINE([MACH_BOOT_INITRD], [1], [boot a Mach module from an initial ramdisk])
   AC_DEFINE([CPU_L1_SHIFT], [6], [CPU_L1_SHIFT])
   AC_DEFINE([NNS16550], [1], [number of NS16550 UART devices])
-  AS_IF([test "$mach_ncpus" != 1 || test "x$enable_kdb" = xyes ||
+  AS_IF([test "$mach_ncpus" -gt 8 || test "x$enable_kdb" = xyes ||
          test "x$enable_user32" = xyes],
-    [AC_MSG_ERROR([RISC-V virt currently requires one CPU, native userspace and DDB disabled])])
+    [AC_MSG_ERROR([RISC-V virt requires at most eight CPUs, native userspace and DDB disabled])])
 ])

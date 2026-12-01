@@ -86,6 +86,37 @@ _start_hi:
 	j	6b
 	.size	_start, . - _start
 
+#if NCPUS > 1
+	.p2align 2
+	.globl riscv_secondary_entry
+	.type riscv_secondary_entry, @function
+riscv_secondary_entry:
+	csrci	sstatus, 2
+	csrw	sie, zero
+	ld	t0, 0(a1)
+	ld	t1, 8(a1)
+	ld	sp, 16(a1)
+	ld	t2, 24(a1)
+	ld	a0, 32(a1)
+	fence	rw, rw
+	csrw	satp, t0
+	sfence.vma
+	jr	t2
+	.size riscv_secondary_entry, . - riscv_secondary_entry
+	.globl riscv_secondary_high
+	.type riscv_secondary_high, @function
+riscv_secondary_high:
+	csrw	satp, t1
+	sfence.vma
+	.option push
+	.option norelax
+	la	gp, _edata
+	.option pop
+	mv	fp, zero
+	tail	EXT(riscv_secondary_main)
+	.size riscv_secondary_high, . - riscv_secondary_high
+#endif
+
 	/* Temporary stack used until the VM system allocates kernel stacks.  */
 	.section .bss.boot,"aw",@nobits
 	.p2align 4

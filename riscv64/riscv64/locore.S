@@ -28,14 +28,42 @@ ENTRY(Thread_continue)
 END(Thread_continue)
 
 ENTRY(call_continuation)
+#if NCPUS > 1
+       ld t0, PC_ACTIVE_STACK(tp)
+#else
        la t0, EXT(percpu_array)
        ld t0, PC_ACTIVE_STACK(t0)
+#endif
        li t1, STACK_CONTEXT_OFFSET
        add sp, t0, t1
        li s0, 0
        li ra, 0
        jr a0
 END(call_continuation)
+
+#if NCPUS > 1
+ENTRY(switch_to_shutdown_context)
+       csrci sstatus, 2
+       ld t0, PC_ACTIVE_STACK(tp)
+       li t1, STACK_CONTEXT_OFFSET
+       add t0, t0, t1
+       sd ra, 0(t0)
+       sd sp, 8(t0)
+       .set context_offset, 16
+       .irp reg, s0,s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11
+       sd \reg, context_offset(t0)
+       .set context_offset, context_offset + 8
+       .endr
+       sd zero, TH_SWAP_FUNC(a0)
+       mv s0, a1
+       mv s1, a2
+       ld sp, PC_SHUTDOWN_STACK(tp)
+       call EXT(thread_dispatch)
+       mv a0, s1
+       jalr s0
+       unimp
+END(switch_to_shutdown_context)
+#endif
 
        .balign 4
 ENTRY(riscv_trap_entry)
@@ -67,6 +95,12 @@ ENTRY(riscv_trap_entry)
        li t0, 1 << 18
        csrrc t0, sstatus, t0
        sd t0, RTF_STATUS(sp)
+#if NCPUS > 1
+       andi t0, t0, 1 << 8
+       bnez t0, 3f
+       ld tp, RTF_SIZE(sp)
+3:
+#endif
        .option push
        .option norelax
        la gp, _edata
@@ -83,6 +117,10 @@ ENTRY(riscv_trap_entry)
 END(riscv_trap_entry)
 
 ENTRY(riscv_user_return)
+#if NCPUS > 1
+       addi a1, a1, -16
+       sd tp, 0(a1)
+#endif
        csrw sscratch, a1
        mv sp, a0
        ld t0, RTS_PC(sp)

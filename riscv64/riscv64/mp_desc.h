@@ -19,4 +19,11 @@
 #ifndef _RISCV64_MP_DESC_H_
 #define _RISCV64_MP_DESC_H_
 
+#if NCPUS > 1 && !defined(__ASSEMBLER__)
+#include <mach/kern_return.h>
+
+void start_other_cpus(void);
+kern_return_t cpu_control(int cpu, const int *info, unsigned int count);
+#endif
+
 #endif /* _RISCV64_MP_DESC_H_ */

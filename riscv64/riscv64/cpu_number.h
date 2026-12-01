@@ -22,13 +22,7 @@
 #if NCPUS > 1
 
 #ifndef __ASSEMBLER__
-static inline int cpu_number(void)
-{
-	int		mycpu;
-
-	asm("mrs %0, TPIDRRO_EL0" : "=r"(mycpu));
-	return mycpu;
-}
+extern int cpu_number(void);
 #endif
 
 #endif

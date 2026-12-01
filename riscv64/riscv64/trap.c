@@ -107,10 +107,15 @@ riscv_trap(struct riscv64_trap_frame *frame, unsigned long cause,
   }
 
   if (cause >> 63) {
-    if (cause != ((1UL << 63) | 5))
+    if (cause == ((1UL << 63) | 5))
+      riscv_timer_interrupt(user, frame->user.pc,
+                            (frame->status & SSTATUS_SPIE) != 0);
+#if NCPUS > 1
+    else if (cause == ((1UL << 63) | 1))
+      riscv_ast_interrupt();
+#endif
+    else
       panic("Unexpected RISC-V interrupt %#lx", cause);
-    riscv_timer_interrupt(user, frame->user.pc,
-                          (frame->status & SSTATUS_SPIE) != 0);
     if (user)
       thread_exception_return();
     return;

@@ -11,7 +11,6 @@
 #include <vm/pmap.h>
 
 static struct kmem_cache pcb_cache;
-static thread_t fpu_owner;
 
 extern thread_t riscv_switch_context(struct riscv64_kernel_state *,
                                     struct riscv64_kernel_state *, thread_t);
@@ -25,10 +24,10 @@ riscv_fpu_prepare_return(thread_t thread)
     return;
 
   status = sstatus_read() & ~SSTATUS_FS_MASK;
-  if (fpu_owner != thread) {
+  if (percpu_get(thread_t, fpu_owner) != thread) {
     sstatus_write(status | SSTATUS_FS_DIRTY);
     riscv_fpu_load(&thread->pcb->fp);
-    fpu_owner = thread;
+    percpu_assign(fpu_owner, thread);
   }
   sstatus_write(status | SSTATUS_FS_CLEAN);
 }
@@ -38,8 +37,8 @@ riscv_fpu_invalidate(thread_t thread)
 {
   spl_t spl = splsched();
 
-  if (fpu_owner == thread)
-    fpu_owner = THREAD_NULL;
+  if (percpu_get(thread_t, fpu_owner) == thread)
+    percpu_assign(fpu_owner, THREAD_NULL);
   splx(spl);
 }
 
@@ -112,6 +111,10 @@ stack_detach(thread_t thread)
 static void
 activate_thread(thread_t old, thread_t new)
 {
+#if NCPUS > 1
+  if (old != new)
+    percpu_assign(fpu_owner, THREAD_NULL);
+#endif
   if (old == THREAD_NULL || old->task != new->task)
     pmap_activate(vm_map_pmap(new->task->map), new, cpu_number());
   percpu_assign(active_thread, new);

@@ -22,7 +22,16 @@
 
 struct percpu;
 
+#if NCPUS > 1
+static inline struct percpu *_my_percpu(void)
+{
+	struct percpu *cpu;
+	asm("mv %0, tp" : "=r"(cpu));
+	return cpu;
+}
+#else
 #define _my_percpu()			(&percpu_array[0])
+#endif
 
 #define percpu_assign(stm, val)		_my_percpu()->stm = (val)
 #define percpu_get(typ, stm)		(_my_percpu()->stm)
@@ -36,6 +45,12 @@ struct percpu {
 	struct processor	processor;
 	thread_t		active_thread;
 	vm_offset_t		active_stack;
+	uint64_t		last_tick;
+	thread_t		fpu_owner;
+#if NCPUS > 1
+	int			slot;
+	vm_offset_t		shutdown_stack;
+#endif
 };
 
 extern struct percpu percpu_array[NCPUS];

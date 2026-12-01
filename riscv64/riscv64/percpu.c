@@ -22,5 +22,17 @@ struct percpu percpu_array[NCPUS];
 
 void init_percpu(int cpu)
 {
+#if NCPUS > 1
+	percpu_array[cpu].slot = cpu;
+	asm volatile("mv tp, %0" :: "r"(&percpu_array[cpu]) : "memory");
+#else
 	assert(cpu == 0);
+#endif
 }
+
+#if NCPUS > 1
+int cpu_number(void)
+{
+	return percpu_get(int, slot);
+}
+#endif
