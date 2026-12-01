@@ -1,0 +1,10 @@
+AM_CONDITIONAL([HOST_riscv64], [test "$host_cpu" = riscv64])
+AS_IF([test "$host_cpu" = riscv64], [
+  AC_DEFINE([MACH_FDT_BOOT], [1], [boot from a flattened device tree])
+  AC_DEFINE([MACH_BOOT_INITRD], [1], [boot a Mach module from an initial ramdisk])
+  AC_DEFINE([CPU_L1_SHIFT], [6], [CPU_L1_SHIFT])
+  AC_DEFINE([NNS16550], [1], [number of NS16550 UART devices])
+  AS_IF([test "$mach_ncpus" != 1 || test "x$enable_kdb" = xyes ||
+         test "x$enable_user32" = xyes],
+    [AC_MSG_ERROR([RISC-V virt currently requires one CPU, native userspace and DDB disabled])])
+])

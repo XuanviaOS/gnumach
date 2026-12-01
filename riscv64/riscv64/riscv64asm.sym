@@ -1,0 +1,12 @@
+#include <kern/thread.h>
+#include <riscv64/percpu.h>
+
+expr KERNEL_STACK_SIZE STACK_SIZE
+expr VM_MAX_USER_ADDRESS USER_LIMIT
+expr &STACK_CONTEXT(0)->ra STACK_CONTEXT_OFFSET
+offset thread th pcb
+offset percpu pc active_stack
+offset riscv64_thread_state rts pc
+offset riscv64_float_state rfs fcsr
+offset riscv64_trap_frame rtf status
+size riscv64_trap_frame rtf

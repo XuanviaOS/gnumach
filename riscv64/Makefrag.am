@@ -1,0 +1,78 @@
+EXTRA_DIST += riscv64/ldscript
+
+if HOST_riscv64
+
+libkernel_a_SOURCES += \
+	chips/busses.c \
+	device/cirbuf.c \
+	device/dtb.c \
+	device/dtb.h \
+	device/ns16550.c \
+	device/ns16550.h \
+	device/ramdisk.c \
+	device/ramdisk.h \
+	device/virtio_blk.c \
+	device/virtio_blk.h \
+	riscv64/riscv64/ast.h \
+	riscv64/riscv64/autoconf.c \
+	riscv64/riscv64/autoconf.h \
+	riscv64/riscv64/boothdr.S \
+	riscv64/riscv64/conf.c \
+	riscv64/riscv64/cons_conf.c \
+	riscv64/riscv64/cpu_number.h \
+	riscv64/riscv64/db_machdep.h \
+	riscv64/riscv64/ipl.h \
+	riscv64/riscv64/lock.h \
+	riscv64/riscv64/locore.S \
+	riscv64/riscv64/locore.h \
+	riscv64/riscv64/loose_ends.h \
+	riscv64/riscv64/mach_param.h \
+	riscv64/riscv64/model_dep.c \
+	riscv64/riscv64/model_dep.h \
+	riscv64/riscv64/mp_desc.h \
+	riscv64/riscv64/pcb.c \
+	riscv64/riscv64/pcb.h \
+	riscv64/riscv64/percpu.c \
+	riscv64/riscv64/percpu.h \
+	riscv64/riscv64/pmap.c \
+	riscv64/riscv64/pmap.h \
+	riscv64/riscv64/proc_reg.h \
+	riscv64/riscv64/setjmp.h \
+	riscv64/riscv64/smp.h \
+	riscv64/riscv64/spl.h \
+	kern/generic_string.c \
+	riscv64/riscv64/task.h \
+	riscv64/riscv64/thread.h \
+	riscv64/riscv64/trap.c \
+	riscv64/riscv64/trap.h \
+	riscv64/riscv64/vm_param.h \
+	riscv64/riscv64/xpr.h
+
+nodist_libkernel_a_SOURCES += riscv64/riscv64/riscv64asm.h
+
+include_mach_riscv64dir = $(includedir)/mach/riscv64
+include_mach_riscv64_HEADERS = \
+	riscv64/include/mach/riscv64/asm.h \
+	riscv64/include/mach/riscv64/boolean.h \
+	riscv64/include/mach/riscv64/exception.h \
+	riscv64/include/mach/riscv64/kern_return.h \
+	riscv64/include/mach/riscv64/machine_types.defs \
+	riscv64/include/mach/riscv64/syscall_sw.h \
+	riscv64/include/mach/riscv64/thread_status.h \
+	riscv64/include/mach/riscv64/vm_param.h \
+	riscv64/include/mach/riscv64/vm_types.h
+include_mach_riscv64_execdir = $(include_mach_riscv64dir)/exec
+include_mach_riscv64_exec_HEADERS = riscv64/include/mach/riscv64/exec/elf.h
+EXTRA_DIST += riscv64/riscv64/riscv64asm.sym
+
+KERNEL_MAP_BASE = 0xffffffff80000000
+RISCV_BASE_FLAGS = -march=rv64imac_zbb_zicsr_zifencei -mabi=lp64
+RISCV_KERNEL_FLAGS = $(RISCV_BASE_FLAGS) -DKERNEL_MAP_BASE=$(KERNEL_MAP_BASE) \
+	-mcmodel=medany -fno-pic -fno-pie -mno-relax
+AM_CFLAGS += $(RISCV_KERNEL_FLAGS)
+AM_CCASFLAGS += $(RISCV_KERNEL_FLAGS)
+gnumach_LINKFLAGS += --defsym KERNEL_MAP_BASE=$(KERNEL_MAP_BASE) \
+	-T '$(srcdir)'/riscv64/ldscript $(gnumach_LDADD) -o gnumach.elf \
+	&& $(OBJCOPY) -O binary gnumach.elf gnumach && :
+
+endif
