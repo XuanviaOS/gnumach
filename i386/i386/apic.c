@@ -511,8 +511,8 @@ hpclock_read_counter(void)
     return 0;
 }
 
-uint32_t
-hpclock_get_counter_period_nsec(void)
+uint64_t
+hpclock_ticks_to_nsec(uint32_t ticks)
 {
-    return hpet_period_nsec;
+    return (uint64_t) ticks * hpet_period_nsec;
 }

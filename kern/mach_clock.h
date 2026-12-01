@@ -110,6 +110,6 @@ extern void timeclose(dev_t dev, int flag);
 
 /* For high-precision clocks.  */
 extern uint32_t hpclock_read_counter(void);
-extern uint32_t hpclock_get_counter_period_nsec(void);
+extern uint64_t hpclock_ticks_to_nsec(uint32_t ticks);
 
 #endif /* _KERN_MACH_CLOCK_H_ */

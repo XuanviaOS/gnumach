@@ -528,7 +528,7 @@ time_value64_add_hpc(time_value64_t *value, uint32_t last_hpc)
 {
 	uint32_t now = hpclock_read_counter();
 	/* Time since last clock interrupt in nanosecond.  */
-	int64_t ns = (now - last_hpc) * hpclock_get_counter_period_nsec();
+	uint64_t ns = hpclock_ticks_to_nsec(now - last_hpc);
 
 	/* Limit the value of ns under the period of a clock interrupt.  */
 	if (ns >= tick * 1000)
