@@ -20,6 +20,7 @@
 #include "aarch64/locore.h"
 #include "aarch64/hwcaps.h"
 #include "aarch64/fpu.h"
+#include "aarch64/mp_desc.h"
 #include "aarch64/bits/spsr.h"
 #include "arm/gic-v2.h"
 #include "arm/pl011.h"
@@ -28,9 +29,12 @@
 #include <device/virtio_blk.h>
 #include <mach/machine.h>
 #include <kern/printf.h>
+#include <kern/mach_clock.h>
 #include <kern/startup.h>
 #include <kern/bootstrap.h>
 #include <kern/boot_script.h>
+#include <kern/smp.h>
+#include <aarch64/smp.h>
 #include <string.h>
 
 #include <device/intr.h>	/* FIXME */
@@ -101,6 +105,145 @@ void halt_all_cpus(boolean_t reboot)
 
 /* FIXME */
 static struct irq_ctlr *interrupt_controller;
+
+#if NCPUS > 1
+static uint64_t cpu_affinity[NCPUS];
+static unsigned int cpu_gic_target[NCPUS];
+static char secondary_stacks[NCPUS][KERNEL_STACK_SIZE] __attribute__((aligned(16)));
+static struct secondary_context {
+	uint64_t mair, tcr, ttbr0, ttbr1, sctlr, stack, entry, cpu;
+} secondary_contexts[NCPUS - 1];
+
+extern void aarch64_secondary_entry(void);
+extern uint64_t aarch64_boot_ttbr0;
+
+static uint64_t aarch64_mpidr(void)
+{
+	uint64_t mpidr;
+
+	asm("mrs %0, MPIDR_EL1" : "=r"(mpidr));
+	return mpidr & 0xff00ffffffUL;
+}
+
+static void __attribute__((noinline, noclone)) aarch64_discover_cpus(void)
+{
+	struct dtb_node cpus = dtb_node_by_path("/cpus");
+	struct dtb_node node;
+	unsigned int count = 1;
+	uint64_t el;
+
+	asm("mrs %0, CurrentEL" : "=r"(el));
+	if (el != SPSR_MAKE_EL(1) || !psci_can_start_cpu() || DTB_IS_SENTINEL(cpus))
+		return;
+
+	cpu_affinity[0] = aarch64_mpidr();
+	dtb_for_each_child(cpus, node) {
+		struct dtb_prop reg = dtb_node_find_prop(&node, "reg");
+		struct dtb_prop method = dtb_node_find_prop(&node, "enable-method");
+		struct dtb_prop status = dtb_node_find_prop(&node, "status");
+		vm_offset_t offset = 0;
+		uint64_t affinity;
+		unsigned int cpu;
+
+		if (count == NCPUS)
+			break;
+		if (DTB_IS_SENTINEL(reg) || node.address_cells == 0 || node.address_cells > 2
+		    || reg.length != node.address_cells * sizeof(dtb_uint32_t)
+		    || DTB_IS_SENTINEL(method) || method.length != sizeof("psci")
+		    || memcmp(method.data, "psci", sizeof("psci")))
+			continue;
+		if (!DTB_IS_SENTINEL(status)
+		    && (status.length != sizeof("okay") || memcmp(status.data, "okay", sizeof("okay"))))
+			continue;
+		affinity = dtb_prop_read_cells(&reg, node.address_cells, &offset);
+		for (cpu = 0; cpu < count && cpu_affinity[cpu] != affinity; cpu++)
+			;
+		if (cpu != count)
+			continue;
+		cpu_affinity[count] = affinity;
+		machine_slot[count].is_cpu = TRUE;
+		machine_slot[count].cpu_type = CPU_TYPE_ARM64;
+		count++;
+	}
+
+	smp_set_numcpus(count);
+}
+
+static void __attribute__((noreturn)) aarch64_secondary_main(unsigned long cpu)
+{
+	init_percpu(cpu);
+	percpu_assign(shutdown_stack, (uintptr_t) secondary_stacks[cpu] + KERNEL_STACK_SIZE);
+	load_exception_vector_table();
+	cpu_gic_target[cpu] = gic_v2_enable_cpu(interrupt_controller);
+	assert(cpu_gic_target[cpu] != 0);
+	cpu_launch_first_thread(THREAD_NULL);
+}
+
+static void aarch64_wait_online(unsigned int cpu)
+{
+	processor_t processor = cpu_to_processor(cpu);
+	uint32_t started = hpclock_read_counter();
+
+	for (;;) {
+		boolean_t running;
+		spl_t spl = splsched();
+
+		processor_lock(processor);
+		running = machine_slot[cpu].running;
+		processor_unlock(processor);
+		splx(spl);
+		if (running)
+			return;
+		if (hpclock_ticks_to_nsec(hpclock_read_counter() - started) >= 1000000000ULL)
+			panic("AArch64 CPU %u: timed out starting CPU", cpu);
+		cpu_pause();
+	}
+}
+
+void start_other_cpus(void)
+{
+	unsigned int ncpus = smp_get_numcpus();
+	if (ncpus == 1)
+		return;
+	cpu_gic_target[0] = gic_v2_enable_cpu(interrupt_controller);
+	assert(cpu_gic_target[0] != 0);
+	for (unsigned int cpu = 1; cpu < ncpus; cpu++) {
+		struct secondary_context *context = &secondary_contexts[cpu - 1];
+		int result;
+
+		asm("mrs %0, MAIR_EL1" : "=r"(context->mair));
+		asm("mrs %0, TCR_EL1" : "=r"(context->tcr));
+		asm("mrs %0, TTBR1_EL1" : "=r"(context->ttbr1));
+		asm("mrs %0, SCTLR_EL1" : "=r"(context->sctlr));
+		context->ttbr0 = aarch64_boot_ttbr0;
+		context->stack = (uintptr_t) secondary_stacks[cpu] + KERNEL_STACK_SIZE;
+		context->entry = (uintptr_t) aarch64_secondary_main;
+		context->cpu = cpu;
+		asm volatile("dsb sy" ::: "memory");
+		result = psci_cpu_on(cpu_affinity[cpu], kvtophys(aarch64_secondary_entry),
+		                     kvtophys(context));
+		if (result != 0) {
+			printf("AArch64 CPU %u: PSCI CPU_ON failed (%d)\n", cpu, result);
+			machine_slot[cpu].is_cpu = FALSE;
+		} else
+			aarch64_wait_online(cpu);
+	}
+}
+
+void init_ast_check(const processor_t processor)
+{
+}
+
+void cause_ast_check(const processor_t processor)
+{
+	gic_v2_send_ast(interrupt_controller, cpu_gic_target[processor->slot_num]);
+}
+
+kern_return_t cpu_control(int cpu, const int *info, unsigned int count)
+{
+	return KERN_FAILURE;
+}
+#endif
 
 static void __attribute__((noinline, noclone)) apply_runtime_relocations(void)
 {
@@ -304,6 +447,10 @@ void __attribute__((noreturn)) c_boot_entry(dtb_t dtb)
 	kr = dtb_load(dtb);
 	assert(kr == KERN_SUCCESS);
 
+	init_percpu(0);
+#if NCPUS > 1
+	percpu_assign(shutdown_stack, (uintptr_t) secondary_stacks[0] + KERNEL_STACK_SIZE);
+#endif
 	pmap_bootstrap_misc();
 	load_exception_vector_table();
 
@@ -324,7 +471,9 @@ void __attribute__((noreturn)) c_boot_entry(dtb_t dtb)
 
 	machine_slot[0].is_cpu = TRUE;
 	machine_slot[0].cpu_type = CPU_TYPE_ARM64;
-	init_percpu(0);
+#if NCPUS > 1
+	aarch64_discover_cpus();
+#endif
 
 	setup_main();
 	__builtin_unreachable();

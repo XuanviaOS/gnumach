@@ -24,7 +24,7 @@
 #ifndef __ASSEMBLER__
 static inline int cpu_number(void)
 {
-	int		mycpu;
+	unsigned long	mycpu;
 
 	asm("mrs %0, TPIDRRO_EL0" : "=r"(mycpu));
 	return mycpu;

@@ -27,9 +27,6 @@
 #include <kern/counters.h>
 #include <string.h>
 
-/* Top of active stack (high address).  */
-vm_offset_t	kernel_stack[NCPUS];
-
 struct kmem_cache pcb_cache;
 
 void pcb_module_init(void)

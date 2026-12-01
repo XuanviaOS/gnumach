@@ -30,6 +30,11 @@ extern void pcb_terminate(thread_t thread);
 extern void pcb_collect(thread_t thread);
 
 extern void load_context(thread_t t);
+#if NCPUS > 1
+extern void switch_to_shutdown_context(thread_t thread,
+                                       void (*routine)(processor_t),
+                                       processor_t processor);
+#endif
 extern void Thread_continue(void);
 
 extern vm_offset_t user_stack_low (vm_size_t stack_size);

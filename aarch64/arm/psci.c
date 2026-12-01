@@ -35,6 +35,7 @@
 #define SYSTEM_SUSPEND		0xc400000e
 
 static uint32_t cpu_off_id = CPU_OFF;
+static uint32_t cpu_on_id;
 
 static enum {
 	PSCI_METHOD_NONE,
@@ -42,38 +43,52 @@ static enum {
 	PSCI_METHOD_SMC
 } psci_method = PSCI_METHOD_NONE;
 
-static int smc32(
+static int smc_call(
 	uint32_t	function,
-	uint32_t	arg1,
-	uint32_t	arg2,
-	uint32_t	arg3)
+	uint64_t	arg1,
+	uint64_t	arg2,
+	uint64_t	arg3)
 {
-	register uint32_t w0 asm("w0") = function;
-	register uint32_t w1 asm("w1") = arg1;
-	register uint32_t w2 asm("w2") = arg2;
-	register uint32_t w3 asm("w3") = arg3;
+	register uint64_t x0 asm("x0") = function;
+	register uint64_t x1 asm("x1") = arg1;
+	register uint64_t x2 asm("x2") = arg2;
+	register uint64_t x3 asm("x3") = arg3;
 
 	asm volatile("smc #0"
-		: "+r"(w0), "+r"(w1), "+r"(w2), "+r"(w3));
+		: "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "memory");
 
-	return w0;
+	return x0;
 }
 
-static int hvc32(
+static int hvc_call(
 	uint32_t	function,
-	uint32_t	arg1,
-	uint32_t	arg2,
-	uint32_t	arg3)
+	uint64_t	arg1,
+	uint64_t	arg2,
+	uint64_t	arg3)
 {
-	register uint32_t w0 asm("w0") = function;
-	register uint32_t w1 asm("w1") = arg1;
-	register uint32_t w2 asm("w2") = arg2;
-	register uint32_t w3 asm("w3") = arg3;
+	register uint64_t x0 asm("x0") = function;
+	register uint64_t x1 asm("x1") = arg1;
+	register uint64_t x2 asm("x2") = arg2;
+	register uint64_t x3 asm("x3") = arg3;
 
 	asm volatile("hvc #0"
-		: "+r"(w0), "+r"(w1), "+r"(w2), "+r"(w3));
+		: "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "memory");
 
-	return w0;
+	return x0;
+}
+
+boolean_t psci_can_start_cpu(void)
+{
+	return psci_method != PSCI_METHOD_NONE && cpu_on_id == CPU_ON;
+}
+
+int psci_cpu_on(uint64_t affinity, phys_addr_t entry, phys_addr_t context)
+{
+	if (!psci_can_start_cpu())
+		return -1;
+	if (psci_method == PSCI_METHOD_SMC)
+		return smc_call(cpu_on_id, affinity, entry, context);
+	return hvc_call(cpu_on_id, affinity, entry, context);
 }
 
 kern_return_t psci_cpu_off(void)
@@ -83,10 +98,10 @@ kern_return_t psci_cpu_off(void)
 			/* Not a chance.  */
 			return KERN_FAILURE;
 		case PSCI_METHOD_SMC:
-			smc32(cpu_off_id, 0, 0, 0);
+			smc_call(cpu_off_id, 0, 0, 0);
 			return KERN_FAILURE;
 		case PSCI_METHOD_HVC:
-			hvc32(cpu_off_id, 0, 0, 0);
+			hvc_call(cpu_off_id, 0, 0, 0);
 			return KERN_FAILURE;
 		default:
 			panic("Bad PSCI method\n");
@@ -100,10 +115,10 @@ kern_return_t psci_system_off(void)
 			/* Not a chance.  */
 			return KERN_FAILURE;
 		case PSCI_METHOD_SMC:
-			smc32(SYSTEM_OFF, 0, 0, 0);
+			smc_call(SYSTEM_OFF, 0, 0, 0);
 			return KERN_FAILURE;
 		case PSCI_METHOD_HVC:
-			hvc32(SYSTEM_OFF, 0, 0, 0);
+			hvc_call(SYSTEM_OFF, 0, 0, 0);
 			return KERN_FAILURE;
 		default:
 			panic("Bad PSCI method\n");
@@ -117,10 +132,10 @@ kern_return_t psci_system_reset(void)
 			/* Not a chance.  */
 			return KERN_FAILURE;
 		case PSCI_METHOD_SMC:
-			smc32(SYSTEM_RESET, 0, 0, 0);
+			smc_call(SYSTEM_RESET, 0, 0, 0);
 			return KERN_FAILURE;
 		case PSCI_METHOD_HVC:
-			hvc32(SYSTEM_RESET, 0, 0, 0);
+			hvc_call(SYSTEM_RESET, 0, 0, 0);
 			return KERN_FAILURE;
 		default:
 			panic("Bad PSCI method\n");
@@ -131,6 +146,10 @@ void psci_init(dtb_node_t node)
 {
 	struct dtb_prop	prop;
 	vm_size_t	off;
+
+	if (dtb_node_is_compatible(node, "arm,psci-0.2")
+	    || dtb_node_is_compatible(node, "arm,psci-1.0"))
+		cpu_on_id = CPU_ON;
 
 	dtb_for_each_prop (*node, prop) {
 		if (!strcmp(prop.name, "method")) {
@@ -145,7 +164,6 @@ void psci_init(dtb_node_t node)
 			off = 0;
 			cpu_off_id = dtb_prop_read_cells(&prop, 1, &off);
 		}
-		/* could add cpu_on etc here */
 	}
 
 	assert(psci_method != PSCI_METHOD_NONE);

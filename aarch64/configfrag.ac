@@ -20,8 +20,8 @@ dnl USE OF THIS SOFTWARE.
     AC_DEFINE([MACH_BOOT_INITRD], [1], [boot a Mach module from an initial ramdisk])
 
     AC_DEFINE([CPU_L1_SHIFT], [6], [CPU_L1_SHIFT])
-    AS_IF([test "$mach_ncpus" != 1],
-      [AC_MSG_ERROR([the AArch64 port currently supports one CPU])])
+    AS_IF([test "$mach_ncpus" -gt 8],
+      [AC_MSG_ERROR([the AArch64 GICv2 port supports at most eight CPUs])])
     AS_IF([test "x$enable_user32" = xyes],
       [AC_MSG_ERROR([the AArch64 port requires 64-bit userspace])])
     AS_IF([test "x$enable_kdb" = xyes],

@@ -39,3 +39,7 @@ offset	aarch64_kernel_exception_state	akes	pc
 
 offset	percpu				pc	active_thread	PERCPU_ACTIVE_THREAD
 offset	percpu				pc	active_stack	PERCPU_ACTIVE_STACK
+offset	percpu				pc	exception_stack	PERCPU_EXCEPTION_STACK
+#if NCPUS > 1
+offset	percpu				pc	shutdown_stack	PERCPU_SHUTDOWN_STACK
+#endif

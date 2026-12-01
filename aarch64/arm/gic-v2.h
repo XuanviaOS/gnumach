@@ -36,3 +36,7 @@
 
 extern struct irq_ctlr *gic_v2_init(dtb_node_t node, dtb_ranges_map_t map);
 extern void gic_v2_enable(struct irq_ctlr *);
+#if NCPUS > 1
+extern unsigned int gic_v2_enable_cpu(struct irq_ctlr *);
+extern void gic_v2_send_ast(struct irq_ctlr *, unsigned int target);
+#endif

@@ -17,6 +17,8 @@
  */
 
 #include <device/dtb.h>
+#include <mach/boolean.h>
+#include <mach/machine/vm_types.h>
 
 #define psci_is_compatible(node)					\
 	(dtb_node_is_compatible(node, "arm,psci")			\
@@ -24,6 +26,8 @@
 	|| dtb_node_is_compatible(node, "arm,psci-1.0"))
 
 extern void psci_init(dtb_node_t node);
+extern boolean_t psci_can_start_cpu(void);
+extern int psci_cpu_on(uint64_t affinity, phys_addr_t entry, phys_addr_t context);
 extern kern_return_t psci_cpu_off(void);
 extern kern_return_t psci_system_off(void);
 extern kern_return_t psci_system_reset(void);

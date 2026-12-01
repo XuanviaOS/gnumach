@@ -23,12 +23,15 @@
 #include <kern/printf.h>
 #include <string.h>
 #include <stddef.h>
+#include <kern/ast.h>
 
 #define GICD_CTLR		0x000
 #define GICD_ISENABLER		0x100
 #define GICD_ICENABLER		0x180
 #define GICD_ISPENDR		0x200
 #define GICD_ICPENDR		0x280
+#define GICD_ITARGETSR		0x800
+#define GICD_SGIR		0xf00
 
 #define GICD_CTLR_DISABLE	0x0
 #define GICD_CTLR_ENABLE	0x1
@@ -42,9 +45,10 @@
 #define GICC_CTLR_DISABLE	0x0
 #define GICC_CTLR_ENABLE	0x1
 
-#define GICC_IAR_IRQ_MASK	0x7ff
+#define GICC_IAR_IRQ_MASK	0x3ff
 
 #define GIC_IRQ_SPURIOUS	1023
+#define GIC_SGI_AST		1
 
 struct gic_v2 {
 	struct irq_src	src;
@@ -60,16 +64,29 @@ struct gic_v2 {
 };
 
 #define GICD_REG(gic, off)	*(volatile uint32_t *) ((gic)->distributor_base + (off))
+#define GICD_REG8(gic, off)	*(volatile uint8_t *) ((gic)->distributor_base + (off))
 #define GICC_REG(gic, off)	*(volatile uint32_t *) ((gic)->cpu_base + (off))
+
+static unsigned int gic_v2_cpu_target(struct gic_v2 *gic)
+{
+	for (unsigned int offset = 0; offset < 32; offset += 4) {
+		uint32_t targets = GICD_REG(gic, GICD_ITARGETSR + offset);
+		targets |= targets >> 16;
+		targets |= targets >> 8;
+		if (targets & 0xff)
+			return targets & 0xff;
+	}
+	return 0;
+}
 
 static void gic_v2_enable_irq(struct gic_v2 *gic, int irq)
 {
-	GICD_REG(gic, GICD_ISENABLER + (irq / 32)) = 1 << (irq % 32);
+	GICD_REG(gic, GICD_ISENABLER + (irq / 32) * 4) = 1U << (irq % 32);
 }
 
 static void gic_v2_disable_irq(struct gic_v2 *gic, int irq)
 {
-	GICD_REG(gic, GICD_ICENABLER + (irq / 32)) = 1 << (irq % 32);
+	GICD_REG(gic, GICD_ICENABLER + (irq / 32) * 4) = 1U << (irq % 32);
 }
 
 static void gic_v2_handle_irq(struct irq_src *data)
@@ -84,6 +101,14 @@ static void gic_v2_handle_irq(struct irq_src *data)
 
 	if (unlikely(irq == GIC_IRQ_SPURIOUS))
 		return;
+
+#if NCPUS > 1
+	if (irq == GIC_SGI_AST) {
+		GICC_REG(gic, GICC_EOIR) = iar;
+		ast_check();
+		return;
+	}
+#endif
 
 	if (irq < 16 || irq - 16 >= gic->nsrcs)
 		goto BadIrq;
@@ -102,6 +127,7 @@ static void gic_v2_handle_irq(struct irq_src *data)
 BadIrq:
 	printf("GIC v2: unexpected IRQ %u\n", irq);
 	gic_v2_disable_irq(gic, irq);
+	GICC_REG(gic, GICC_EOIR) = iar;
 }
 
 static void gic_v2_add_src(
@@ -135,7 +161,7 @@ static void gic_v2_add_src(
 			srcs = (struct irq_src **) kalloc(sizeof(struct irq_src *) * (irq - 16 + 1));
 			if (gic->nsrcs > 0)
 				memcpy(srcs, gic->srcs, sizeof(struct irq_src *) * gic->nsrcs);
-			memset(srcs + gic->nsrcs, sizeof(struct irq_src *) * (irq - 16 + 1 - gic->nsrcs), 0);
+			memset(srcs + gic->nsrcs, 0, sizeof(struct irq_src *) * (irq - 16 + 1 - gic->nsrcs));
 			if (gic->srcs != NULL)
 				kfree((vm_offset_t) gic->srcs, sizeof(struct irq_src *) * gic->nsrcs);
 			gic->srcs = srcs;
@@ -144,6 +170,11 @@ static void gic_v2_add_src(
 		assert(gic->srcs[irq - 16] == NULL);
 		gic->srcs[irq - 16] = src;
 
+		if (!is_ppi) {
+			unsigned int target = gic_v2_cpu_target(gic);
+			if (target != 0)
+				GICD_REG8(gic, GICD_ITARGETSR + irq) = target;
+		}
 		gic_v2_enable_irq(gic, irq);
 		/* TODO: flags */
 	}
@@ -188,7 +219,37 @@ void gic_v2_enable(struct irq_ctlr *ctlr)
 	struct gic_v2	*gic = structof(ctlr, struct gic_v2, ctlr);
 
 	GICD_REG(gic, GICD_CTLR) = GICD_CTLR_ENABLE;
+#if NCPUS > 1
+	gic_v2_enable_cpu(ctlr);
+#else
 	GICC_REG(gic, GICC_CTLR) = GICC_CTLR_ENABLE;
 	GICC_REG(gic, GICC_PMR) = 0xff;
 	GICC_REG(gic, GICC_BPR) = 0;
+#endif
 }
+
+#if NCPUS > 1
+unsigned int gic_v2_enable_cpu(struct irq_ctlr *ctlr)
+{
+	struct gic_v2 *gic = structof(ctlr, struct gic_v2, ctlr);
+	unsigned int target = gic_v2_cpu_target(gic);
+
+	for (unsigned int irq = 16; irq < 32 && irq - 16 < gic->nsrcs; irq++)
+		if (gic->srcs[irq - 16] != NULL)
+			gic_v2_enable_irq(gic, irq);
+
+	gic_v2_enable_irq(gic, GIC_SGI_AST);
+	GICC_REG(gic, GICC_CTLR) = GICC_CTLR_ENABLE;
+	GICC_REG(gic, GICC_PMR) = 0xff;
+	GICC_REG(gic, GICC_BPR) = 0;
+	return target;
+}
+
+void gic_v2_send_ast(struct irq_ctlr *ctlr, unsigned int target)
+{
+	struct gic_v2 *gic = structof(ctlr, struct gic_v2, ctlr);
+
+	asm volatile("dsb ishst" ::: "memory");
+	GICD_REG(gic, GICD_SGIR) = (target << 16) | GIC_SGI_AST;
+}
+#endif

@@ -50,6 +50,9 @@ static boolean_t	pmap_initialized = FALSE;
 static struct pmap	kernel_pmap_store;
 pmap_t			kernel_pmap;
 static pt_entry_t	*ttbr1_l0_base;
+#if NCPUS > 1
+uint64_t aarch64_boot_ttbr0;
+#endif
 
 static struct kmem_cache pmap_cache;
 
@@ -61,6 +64,7 @@ static pt_entry_t *pmap_table_alloc(void)
 
 	if (vm_page_ready()) {
 		page = vm_page_alloc_pa(0, VM_PAGE_SEL_DIRECTMAP, VM_PT_TABLE);
+		simple_unlock(&vm_page_queue_free_lock);
 		if (page == VM_PAGE_NULL)
 			return PT_ENTRY_NULL;
 		pa = page->phys_addr;
@@ -115,42 +119,38 @@ static struct kmem_cache pv_list_cache;
 
 
 
+#define SPLVM(spl)	(spl) = splvm()
+#define SPLX(spl)	splx(spl)
+
 #if NCPUS > 1
-
-#error "Implement"
-
-static lock_data_t	pmap_system_lock;
-
+static simple_lock_data_t pmap_system_lock;
 #define PMAP_READ_LOCK(pmap, spl)					\
 MACRO_BEGIN								\
 	SPLVM(spl);							\
-	lock_read(&pmap_system_lock);					\
+	simple_lock(&pmap_system_lock);					\
 	simple_lock(&(pmap)->lock);					\
 MACRO_END
 
 #define PMAP_READ_UNLOCK(pmap, spl)					\
 MACRO_BEGIN								\
 	simple_unlock(&(pmap)->lock);					\
-	lock_read_done(&pmap_system_lock);				\
+	simple_unlock(&pmap_system_lock);				\
 	SPLX(spl);							\
 MACRO_END
 
 #define PMAP_WRITE_LOCK(spl)						\
 MACRO_BEGIN								\
 	SPLVM(spl);							\
-	lock_write(&pmap_system_lock);					\
+	simple_lock(&pmap_system_lock);					\
 MACRO_END
 
 #define PMAP_WRITE_UNLOCK(spl)						\
 MACRO_BEGIN								\
-	lock_write_done(&pmap_system_lock);				\
+	simple_unlock(&pmap_system_lock);				\
 	SPLX(spl);							\
-NACRO_END
+MACRO_END
 
 #else
-
-#define SPLVM(spl)	(spl) = splvm()
-#define SPLX(spl)	splx(spl)
 
 #define PMAP_READ_LOCK(pmap, spl)	SPLVM(spl)
 #define PMAP_READ_UNLOCK(pmap, spl)	SPLX(spl)
@@ -230,11 +230,13 @@ vm_offset_t pmap_grab_page(void)
 	return res;
 }
 
+#if NCPUS == 1
 static void __attribute__((noinline)) pmap_ungrab_page(vm_offset_t page)
 {
 	if (page + PAGE_SIZE == heap_start)
 		heap_start = page;
 }
+#endif
 
 
 static inline void cache_flush(void)
@@ -245,7 +247,6 @@ static inline void cache_flush(void)
 		::: "memory");
 }
 
-/* TODO: callers of this should pass VAE1IS, once we mark memory as shareable */
 #define TLB_FLUSH(kind, arg) asm volatile("dsb sy\n\ttlbi " kind ", %0" :: "r"(arg) : "memory")
 
 static void pmap_invalidate_page(pmap_t pmap, vm_offset_t va)
@@ -253,9 +254,9 @@ static void pmap_invalidate_page(pmap_t pmap, vm_offset_t va)
 	vm_offset_t operand = (va >> PAGE_SHIFT) & ((1UL << 44) - 1);
 
 	if (pmap == kernel_pmap)
-		TLB_FLUSH("vaae1", operand);
+		TLB_FLUSH("vaae1is", operand);
 	else
-		TLB_FLUSH("vae1", operand | TTBR_MAKE_ASID(pmap->asid));
+		TLB_FLUSH("vae1is", operand | TTBR_MAKE_ASID(pmap->asid));
 	cache_flush();
 }
 
@@ -393,6 +394,9 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 	/* Make sure to grab these ones last, so they can be then released.  */
 	phys_ttbr0_l0_base = (pt_entry_t*)pmap_grab_page();
 	phys_ttbr0_l1_base = (pt_entry_t*)pmap_grab_page();
+#if NCPUS > 1
+	aarch64_boot_ttbr0 = (uintptr_t) phys_ttbr0_l0_base;
+#endif
 
 	memset(phys_ttbr0_l0_base, 0, PAGE_SIZE);
 	memset(phys_ttbr0_l1_base, 0, PAGE_SIZE);
@@ -403,8 +407,7 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 		| AARCH64_PTE_TABLE
 		| AARCH64_PTE_VALID
 		| AARCH64_PTE_UXN
-		| kernel_mapping_bti
-		| AARCH64_PTE_NON_SH /* ? */;
+		| kernel_mapping_bti;
 	phys_ttbr0_l1_base[kernel_index] = kernel_block
 		| AARCH64_PTE_MAIR_INDEX(MAIR_NORMAL_INDEX)
 		| AARCH64_PTE_ACCESS
@@ -412,7 +415,7 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 		| AARCH64_PTE_VALID
 		| AARCH64_PTE_UXN
 		| kernel_mapping_bti
-		| AARCH64_PTE_NON_SH /* ? */;
+		| AARCH64_PTE_INNER_SH;
 
 	/* The upper map.  */
 	memset(phys_ttbr1_l0_base, 0, PAGE_SIZE);
@@ -422,17 +425,15 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 		| AARCH64_PTE_ACCESS
 		| AARCH64_PTE_TABLE
 		| AARCH64_PTE_VALID
-		| AARCH64_PTE_UXN
-		| AARCH64_PTE_NON_SH /* ? */;
+		| AARCH64_PTE_UXN;
 	phys_ttbr1_l1_base[0] = 0x0
-		| AARCH64_PTE_MAIR_INDEX(MAIR_NORMAL_INDEX)
+		| AARCH64_PTE_MAIR_INDEX(MAIR_DEVICE_INDEX)
 		| AARCH64_PTE_ACCESS
 		| AARCH64_PTE_BLOCK
 		| AARCH64_PTE_VALID
 		| AARCH64_PTE_UXN
 		| AARCH64_PTE_PXN
 		| AARCH64_PTE_NON_SH /* ? */;
-	/* FIXME: MAIR device index... */
 	for (phys_addr_t block = ram_start; block < ram_end; block += block_size)
 		phys_ttbr1_l1_base[block / block_size] = block
 			| AARCH64_PTE_MAIR_INDEX(MAIR_NORMAL_INDEX)
@@ -441,7 +442,7 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 			| AARCH64_PTE_VALID
 			| AARCH64_PTE_UXN
 			| (block == kernel_block ? kernel_mapping_bti : AARCH64_PTE_PXN)
-			| AARCH64_PTE_NON_SH;
+			| AARCH64_PTE_INNER_SH;
 
 	/*
 	 *	Determine the kernel virtual address range.
@@ -452,7 +453,7 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 	kernel_virtual_start = phystokv(ram_end);
 	kernel_virtual_end = kernel_virtual_start + VM_KERNEL_MAP_SIZE;
 
-	sctlr = SCTLR_M | SCTLR_SA | SCTLR_SA0 | SCTLR_UCT | SCTLR_UCI
+	sctlr = SCTLR_M | SCTLR_C | SCTLR_I | SCTLR_SA | SCTLR_SA0 | SCTLR_UCT | SCTLR_UCI
 		| SCTLR_BT0 | SCTLR_BT1;
 	if (hwcap_internal & HWCAP_INT_EPAN)
 		sctlr |= SCTLR_EPAN;
@@ -501,6 +502,7 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 		: "memory"
 	);
 
+#if NCPUS == 1
 	/*
 	 *	Release the pages used for the identity mapping,
 	 *	since we no longer need them.  This must be done
@@ -509,6 +511,7 @@ void __attribute__((target("branch-protection=none"))) pmap_bootstrap(void)
 	 */
 	pmap_ungrab_page((vm_offset_t) phys_ttbr0_l1_base);
 	pmap_ungrab_page((vm_offset_t) phys_ttbr0_l0_base);
+#endif
 }
 
 void pmap_bootstrap_misc(void)
@@ -517,7 +520,7 @@ void pmap_bootstrap_misc(void)
 
 	kernel_pmap = &kernel_pmap_store;
 #if NCPUS > 1
-	lock_init(&pmap_system_lock, FALSE);
+	simple_lock_init(&pmap_system_lock);
 #endif
 	simple_lock_init(&kernel_pmap->lock);
 	kernel_pmap->ref_count = 1;
@@ -544,7 +547,7 @@ void pmap_activate_user(pmap_t p)
 
 	asid_hi = TTBR_MAKE_ASID(1);
 	ttbr0 = kvtophys(p->l0_base) | asid_hi;
-	asm volatile("msr TTBR0_EL1, %0" :: "r"(ttbr0));
+	asm volatile("msr TTBR0_EL1, %0\n\tisb" :: "r"(ttbr0) : "memory");
 	TLB_FLUSH("aside1", asid_hi);
 	cache_flush();
 }
@@ -1013,7 +1016,8 @@ static void pmap_enter_page(
 void pmap_enter(pmap_t pmap, vm_offset_t v, phys_addr_t pa,
 		vm_prot_t prot, boolean_t wired)
 {
-	pmap_enter_page(pmap, v, pa, prot, wired, AARCH64_PTE_MAIR_INDEX(MAIR_NORMAL_INDEX));
+	pmap_enter_page(pmap, v, pa, prot, wired, AARCH64_PTE_MAIR_INDEX(MAIR_NORMAL_INDEX)
+	                | AARCH64_PTE_INNER_SH);
 }
 
 vm_offset_t pmap_map_bd(vm_offset_t virt, phys_addr_t start, phys_addr_t end,
@@ -1256,7 +1260,7 @@ pmap_mapwindow_t *pmap_get_mapwindow(pt_entry_t entry)
 	}
 	assert(found);
 	*mw->entry = entry | AARCH64_PTE_LEVEL3 | AARCH64_PTE_ACCESS
-		| AARCH64_PTE_VALID | AARCH64_PTE_PXN | AARCH64_PTE_UXN;
+		| AARCH64_PTE_VALID | AARCH64_PTE_PXN | AARCH64_PTE_UXN | AARCH64_PTE_INNER_SH;
 	cache_flush();
 	return mw;
 }

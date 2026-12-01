@@ -46,6 +46,11 @@ struct percpu {
 	struct processor	processor;
 	thread_t		active_thread;
 	vm_offset_t		active_stack;
+	vm_offset_t		exception_stack;
+#if NCPUS > 1
+	vm_offset_t		shutdown_stack;
+#endif
+	uint64_t		last_timer_count;
 	boolean_t		in_irq_from_el0 : 1;
 	thread_t		fpu_thread;
 	pmap_mapwindow_t	mapwindows[PMAP_NMAPWINDOWS];

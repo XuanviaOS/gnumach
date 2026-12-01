@@ -26,8 +26,6 @@
 #include <string.h>
 
 static unsigned cnt_freq;			/* frequency, timer ticks per second */
-static uint64_t cnt_pct;
-
 static uint64_t read_counter(void)
 {
 	uint64_t counter;
@@ -50,13 +48,13 @@ static void set_up_next_interrupt(void)
 {
 	asm volatile(
 		"msr	CNTP_CVAL_EL0, %0"
-		:: "r"(cnt_pct + cnt_freq / HZ));
+		:: "r"(percpu_get(uint64_t, last_timer_count) + cnt_freq / HZ));
 }
 
 void startrtclock(void)
 {
 	assert(cnt_freq >= HZ);
-	cnt_pct = read_counter();
+	percpu_assign(last_timer_count, read_counter());
 	set_up_next_interrupt();
 
 	asm volatile(
@@ -67,12 +65,13 @@ void startrtclock(void)
 
 static void cnt_handle_irq(struct irq_src *)
 {
-	uint64_t	last_pct = cnt_pct;
+	uint64_t	last_pct = percpu_get(uint64_t, last_timer_count);
+	uint64_t	now = read_counter();
 	unsigned int	usec;
 	boolean_t	from_el0;
 
-	cnt_pct = read_counter();
-	usec = (cnt_pct - last_pct) * 1000000 / cnt_freq;
+	percpu_assign(last_timer_count, now);
+	usec = (now - last_pct) * 1000000 / cnt_freq;
 
 	from_el0 = percpu_get(boolean_t, in_irq_from_el0);
 	if (from_el0)

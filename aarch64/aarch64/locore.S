@@ -39,8 +39,8 @@
 
 /* 3 instructions (12 bytes) long */
 #define SWITCH_TO_KERNEL_STACK(scratch)				 \
-	adr	scratch, EXT(kernel_stack)			;\
-	ldr	scratch, [scratch]				;\
+	mrs	scratch, TPIDR_EL1				;\
+	ldr	scratch, [scratch, #PERCPU_EXCEPTION_STACK]	;\
 	mov	sp, scratch
 
 /*
@@ -522,8 +522,13 @@ ENTRY(thread_bootstrap_return)
 
 	/* take an AST if needed */
 	adr	x0, EXT(need_ast)
-	ldr	w1, [x0]
-	cbnz	w1, .take_ast
+#if NCPUS > 1
+	mrs	x1, TPIDRRO_EL0
+	ldr	x1, [x0, x1, lsl #3]
+#else
+	ldr	x1, [x0]
+#endif
+	cbnz	x1, .take_ast
 
 	/* switch to PCB stack */
 	GET_PCB_STACK(x1)

@@ -3,6 +3,8 @@
 
 #define SCTLR_M			0x0000000000000001UL	/* enable MMU */
 #define SCTLR_A			0x0000000000000002UL	/* enable alignment checking */
+#define SCTLR_C			0x0000000000000004UL
+#define SCTLR_I			0x0000000000001000UL
 #define SCTLR_SA		0x0000000000000008UL	/* enable SP alignment checking in EL1 */
 #define SCTLR_SA0		0x0000000000000010UL	/* enable SP alignment checking in EL0 */
 #define SCTLR_ENDB		0x0000000000002000UL	/* PAC */

@@ -29,6 +29,8 @@
 
 static struct kmem_cache	fpu_cache;
 
+static void fpu_save_state(void);
+
 void fpu_init(void)
 {
 	kmem_cache_init(&fpu_cache, "fpu", sizeof(struct aarch64_float_state), alignof(struct aarch64_float_state), NULL, 0);
@@ -54,6 +56,12 @@ void fpu_switch_context(thread_t new)
 	thread_t	fpu_thread;
 
 	fpu_thread = percpu_get(thread_t, fpu_thread);
+#if NCPUS > 1
+	if (new != fpu_thread && fpu_thread != THREAD_NULL) {
+		fpu_save_state();
+		percpu_assign(fpu_thread, THREAD_NULL);
+	}
+#endif
 	fpen(new == fpu_thread);
 }
 
@@ -105,9 +113,6 @@ void fpu_flush_state_read(thread_t thread)
 {
 	spl_t		spl;
 
-#if NCPUS > 1
-#error "Implement"
-#endif
 	spl = splsched();
 	if (thread == percpu_get(thread_t, fpu_thread)) {
 		fpen(TRUE);
@@ -127,9 +132,6 @@ kern_return_t fpu_flush_state_write(thread_t thread)
 	if (result != KERN_SUCCESS)
 		return result;
 
-#if NCPUS > 1
-#error "Implement"
-#endif
 	spl = splsched();
 	if (thread == percpu_get(thread_t, fpu_thread)) {
 		percpu_assign(fpu_thread, THREAD_NULL);
@@ -145,9 +147,6 @@ void fpu_free(thread_t thread)
 
 	if (thread->pcb->afs == NULL)
 		return;
-#if NCPUS > 1
-#error "Implement"
-#endif
 	spl = splsched();
 	if (thread == percpu_get(thread_t, fpu_thread)) {
 		percpu_assign(fpu_thread, THREAD_NULL);

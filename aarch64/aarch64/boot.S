@@ -20,6 +20,7 @@
 #include "aarch64/bits/spsr.h"
 #include "aarch64/bits/hcr.h"
 #include "aarch64/bits/id_aa64.h"
+#include "aarch64/vm_param.h"
 
 	.section .text.boot
 .boot_header:
@@ -99,6 +100,40 @@ ENTRY(_start)
 
 	b	EXT(c_boot_entry)
 END(_start)
+
+#if NCPUS > 1
+ENTRY(aarch64_secondary_entry)
+	msr	DAIFSet, #15
+	msr	SPSel, #1
+	ldp	x1, x2, [x0]
+	ldp	x3, x4, [x0, #16]
+	ldp	x5, x6, [x0, #32]
+	ldp	x7, x0, [x0, #48]
+	msr	MAIR_EL1, x1
+	msr	TCR_EL1, x2
+	msr	TTBR0_EL1, x3
+	msr	TTBR1_EL1, x4
+	isb
+	tlbi	vmalle1
+	dsb	sy
+	isb
+	msr	SCTLR_EL1, x5
+	isb
+	mov	sp, x6
+	adr	x1, 1f
+	mov	x2, #VM_MIN_KERNEL_ADDRESS
+	add	x1, x1, x2
+	br	x1
+1:
+	bti	j
+	msr	TTBR0_EL1, xzr
+	isb
+	tlbi	vmalle1
+	dsb	ish
+	isb
+	br	x7
+END(aarch64_secondary_entry)
+#endif
 
 	.bss
 .boot_stack:

@@ -31,6 +31,7 @@ if HOST_aarch64
 
 libkernel_a_SOURCES += \
 	aarch64/aarch64/ast.h \
+	aarch64/aarch64/ast_types.h \
 	aarch64/aarch64/boot.S \
 	aarch64/aarch64/bits/esr.h \
 	aarch64/aarch64/bits/id_aa64.h \

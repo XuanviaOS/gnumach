@@ -24,10 +24,9 @@ ENTRY(load_context)
 	ldr	x1, [x0, #TH_KERNEL_STACK]	/* load kernel stack bottom */
 	mov	x2, #(KERNEL_STACK_SIZE-AKS_SIZE-AEL_SIZE)
 	add	x2, x1, x2			/* find kernel stack top */
-	adr	x0, EXT(kernel_stack)
-	str	x2, [x0]			/* store kernel stack top */
-	mrs	x2, TPIDR_EL1
-	str	x1, [x2, #PERCPU_ACTIVE_STACK]	/* store stack bottom */
+	mrs	x0, TPIDR_EL1
+	str	x2, [x0, #PERCPU_EXCEPTION_STACK]
+	str	x1, [x0, #PERCPU_ACTIVE_STACK]	/* store stack bottom */
 	mov	x2, #KSS_REGS			/* load registers... */
 	add	x1, x1, x2			/* ...relative to stack bottom */
 	ldp	x19, x20, [x1], #16
@@ -65,8 +64,7 @@ ENTRY(Switch_context)
 
 	str	x2, [x4, #PERCPU_ACTIVE_THREAD]	/* update current_thread() */
 	str	x7, [x4, #PERCPU_ACTIVE_STACK]	/* store stack bottom */
-	adr	x4, EXT(kernel_stack)
-	str	x8, [x4]			/* store stack top */
+	str	x8, [x4, #PERCPU_EXCEPTION_STACK]
 
 	mov	x5, #KSS_REGS
 	add	x5, x7, x5
@@ -82,6 +80,34 @@ ENTRY(Switch_context)
 
 	ret
 END(Switch_context)
+
+#if NCPUS > 1
+ENTRY(switch_to_shutdown_context)
+	msr	DAIFSet, #7
+	mrs	x4, TPIDR_EL1
+	ldr	x6, [x4, #PERCPU_ACTIVE_STACK]
+	mov	x5, #KSS_REGS
+	add	x5, x6, x5
+	stp	x19, x20, [x5], #16
+	stp	x21, x22, [x5], #16
+	stp	x23, x24, [x5], #16
+	stp	x25, x26, [x5], #16
+	stp	x27, x28, [x5], #16
+	stp	x29, x30, [x5], #16
+	mov	x3, sp
+	str	x3, [x5]
+	str	x6, [x0, #TH_KERNEL_STACK]
+	str	xzr, [x0, #TH_SWAP_FUNC]
+	mov	x19, x1
+	mov	x20, x2
+	ldr	x4, [x4, #PERCPU_SHUTDOWN_STACK]
+	mov	sp, x4
+	bl	EXT(thread_dispatch)
+	mov	x0, x20
+	blr	x19
+	brk	#0
+END(switch_to_shutdown_context)
+#endif
 
 ENTRY(Thread_continue)
 	mov	x29, #0
