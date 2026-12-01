@@ -9,11 +9,11 @@ fashion the services a traditional operating system kernel provides.
 GNU Mach runs on 32-bit x86 machines.  A version running on 64-bit x86
 (x86_64) machines is in progress.  This tree also targets QEMU virt on
 AArch64, RISC-V 64 and LoongArch64, and QEMU Malta on MIPS64EL.  These
-ports currently run with one CPU and native 64-bit userspace, with DDB
-disabled.  See doc/initrd-bootstrap for their QEMU boot format and
-tests/README for the regression tests.  The initrd root disk is backed by
-RAM: writes are discarded when the machine shuts down.  Booting this way
-does not test a persistent storage driver.
+ports support SMP on the documented QEMU machines and native 64-bit
+userspace, with DDB disabled.  See doc/initrd-bootstrap for their QEMU
+boot format and persistent VirtIO disks, and tests/README for the
+supported SMP configurations and regression tests.  An initrd root disk
+is backed by RAM and does not persist writes across shutdown.
 
 libmach, bootloaders, default pagers, and the like are not part of
 this distribution.  For libraries, we refer you to the GNU C Library,

@@ -52,12 +52,19 @@ On LoongArch virt and MIPS Malta, add:
 
   -device virtio-blk-pci,disable-legacy=on,drive=root
 
-Mach exposes whole disks as vd0 through vd3. The driver uses a polled
-split queue and requires DMA-coherent devices with direct bus addressing.
+Mach exposes whole disks as vd0 through vd3. For an image with a partition
+table, use device:vd0s1 for the first partition, or select another slice
+by its one-based table index. The driver supports the four primary MBR
+entries and the first 128 GPT entries in a primary table with 128-byte
+entries. Extended MBR partitions and recovery from a backup GPT are not
+supported. Do not change the partition table while slices are open.
+
+The driver uses a polled split queue and requires DMA-coherent devices
+with direct bus addressing.
 Read-write disks must advertise VirtIO flush. Each Mach write completes
 after the device flushes the written sectors. Clients can also issue a
 DEV_FLUSH_CACHE device set-status request with an empty status array.
-Clients can query the full disk record count with DEV_GET_RECORDS64,
-including on disks too large to describe using DEV_GET_RECORDS.
+Clients can query the full record count of the open disk or slice with
+DEV_GET_RECORDS64, including on devices too large for DEV_GET_RECORDS.
 The PCI transport probes bus 0
 and assigns unconfigured BARs in the board's PCI memory aperture.
