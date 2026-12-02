@@ -27,6 +27,21 @@
 	.type	_start, @function
 	.p2align 2
 _start:
+	.option push
+	.option norvc
+	j	.Lentry
+	nop
+	.option pop
+	.dword	0x200000
+	.dword	_end - _start
+	.dword	0
+	.word	2
+	.word	0
+	.dword	0
+	.ascii	"RISCV\0\0\0"
+	.word	0x05435352
+	.word	0
+.Lentry:
 	/* Enter C with paging and supervisor interrupts disabled.  */
 	csrw	satp, zero
 	sfence.vma
