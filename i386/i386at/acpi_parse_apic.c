@@ -25,9 +25,7 @@
 #include <mach/machine.h>   /* machine_slot */
 #include <mach/machine/multiboot2.h>
 
-#ifdef __x86_64__
 #include <kern/host.h>
-#endif
 
 #include <kern/printf.h>    /* printf */
 #include <kern/debug.h>
@@ -720,15 +718,20 @@ acpi_mb2_initialise (const struct multiboot2_raw_info *bi)
   const struct acpi_rsdp2 *rsdp = NULL;
 
   assert (bi != NULL);
+  if (bi->total_size < offsetof (struct multiboot2_raw_info, content))
+    return NULL;
 
   uint32_t tags_len = bi->total_size
     - offsetof (struct multiboot2_raw_info, content);
   uint32_t offset = 0;
 
-  while (offset < tags_len)
+  while (tags_len - offset >= sizeof (struct multiboot2_tag))
     {
       const struct multiboot2_tag *tag =
 	(const struct multiboot2_tag *)(&bi->content[offset]);
+
+      if (tag->size < sizeof (*tag) || tag->size > tags_len - offset)
+	break;
 
       switch (tag->type)
 	{
@@ -739,8 +742,8 @@ acpi_mb2_initialise (const struct multiboot2_raw_info *bi)
 		const struct multiboot2_tag_old_acpi *old_acpi =
 		  (const struct multiboot2_tag_old_acpi *)tag;
 
-		if ((old_acpi->size - offsetof (typeof (*old_acpi), rsdp))
-		    >= sizeof (struct acpi_rsdp))
+		if (old_acpi->size >= offsetof (typeof (*old_acpi), rsdp)
+		    + sizeof (struct acpi_rsdp))
 		  rsdp = (const struct acpi_rsdp2 *)old_acpi->rsdp;
 	      }
 	  }
@@ -751,22 +754,28 @@ acpi_mb2_initialise (const struct multiboot2_raw_info *bi)
 	    const struct multiboot2_tag_new_acpi *new_acpi =
 	      (const struct multiboot2_tag_new_acpi *)tag;
 
-	    if ((new_acpi->size - offsetof (typeof (*new_acpi), rsdp))
-		>= sizeof (struct acpi_rsdp2))
+	    if (new_acpi->size >= offsetof (typeof (*new_acpi), rsdp)
+		+ sizeof (struct acpi_rsdp2))
 	      rsdp = (const struct acpi_rsdp2 *)new_acpi->rsdp;
 	  }
 	  break;
 
-#ifdef __x86_64__
 	case MULTIBOOT2_TAG_TYPE_EFI64:
-	  host_efi_systab = ((const struct multiboot2_tag_efi64 *)tag)->pointer;
+	  if (tag->size >= sizeof (struct multiboot2_tag_efi64))
+	    host_efi_systab = ((const struct multiboot2_tag_efi64 *)tag)->pointer;
 	  break;
-#endif
+	case MULTIBOOT2_TAG_TYPE_EFI32:
+	  if (tag->size >= sizeof (struct multiboot2_tag_efi32))
+	    host_efi_systab32 = ((const struct multiboot2_tag_efi32 *)tag)->pointer;
+	  break;
 	default:
 	  break;
 	}
 
-      offset += MULTIBOOT2_NEXT_TAG_OFFSET (tag->size);
+      uint32_t next = MULTIBOOT2_NEXT_TAG_OFFSET (tag->size);
+      if (next < tag->size || next > tags_len - offset)
+	break;
+      offset += next;
     }
 
   if (rsdp != NULL && acpi_check_rsdp (rsdp) <= 0)

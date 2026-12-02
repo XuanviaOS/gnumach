@@ -45,9 +45,10 @@ typedef struct host	host_data_t;
 
 extern host_data_t	realhost;
 
-#ifdef __x86_64__
+#if defined(__i386__) || defined(__x86_64__)
 /* The physical adddress of the UEFI System table. */
 extern uint64_t         host_efi_systab;
-#endif /* __x86_64__ */
+extern uint64_t         host_efi_systab32;
+#endif
 
 #endif	/* _KERN_HOST_H_ */

@@ -29,7 +29,7 @@ multiboot2_hdr:
 	  aligned with padding if required. */
 	.short MULTIBOOT2_HEADER_TAG_INFORMATION_REQUEST
 	.short 0
-	.long 40
+	.long 44
 	.long MULTIBOOT2_TAG_TYPE_MMAP
 	.long MULTIBOOT2_TAG_TYPE_BASIC_MEMINFO
 	.long MULTIBOOT2_TAG_TYPE_CMDLINE
@@ -38,6 +38,8 @@ multiboot2_hdr:
 	.long MULTIBOOT2_TAG_TYPE_ACPI_OLD
 	.long MULTIBOOT2_TAG_TYPE_ACPI_NEW
 	.long MULTIBOOT2_TAG_TYPE_EFI64
+	.long MULTIBOOT2_TAG_TYPE_EFI32
+	.long 0
 	/* Align modules on page boundaries */
 	.short MULTIBOOT2_HEADER_TAG_MODULE_ALIGN
 	.short 0

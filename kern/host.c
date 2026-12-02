@@ -45,9 +45,10 @@
 #include <kern/mach_host.server.h>
 #include <mach/vm_param.h>
 
-#ifdef __x86_64__
+#if defined(__i386__) || defined(__x86_64__)
 uint64_t        host_efi_systab = HOST_NO_UEFI;
-#endif /* __x86_64__ */
+uint64_t        host_efi_systab32 = HOST_NO_UEFI;
+#endif
 host_data_t	realhost;
 
 kern_return_t host_processors(
@@ -198,17 +199,21 @@ kern_return_t	host_info(
 		return KERN_SUCCESS;
 	    }
 
-#ifdef __x86_64__
+#if defined(__i386__) || defined(__x86_64__)
 	case HOST_EFI_SYSTAB:
+	case HOST_EFI_SYSTAB32:
 	    {
+		uint64_t systab = flavor == HOST_EFI_SYSTAB
+		    ? host_efi_systab : host_efi_systab32;
+
 		if (*count < HOST_EFI_SYSTAB_COUNT)
 			return KERN_FAILURE;
 
-		*(host_efi_systab_t) info = host_efi_systab;
+		memcpy(info, &systab, sizeof(systab));
 		*count = HOST_EFI_SYSTAB_COUNT;
 		return KERN_SUCCESS;
 	    }
-#endif /* __x86_64__ */
+#endif
 	default:
 		return KERN_INVALID_ARGUMENT;
 	}
