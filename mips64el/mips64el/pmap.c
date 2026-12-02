@@ -365,25 +365,37 @@ mips_pmap_offline(void)
 }
 
 static void
-mips_tlb_shootdown(pmap_t pmap)
+mips_tlb_select(pmap_t pmap, boolean_t selected[NCPUS])
+{
+	for (unsigned int slot = 0; slot < NCPUS; slot++) {
+		struct percpu *cpu = &percpu_array[slot];
+
+		if (cpu->tlb_online &&
+		    (pmap == kernel_pmap || pmap == cpu->current_pmap))
+			selected[slot] = TRUE;
+	}
+}
+
+static void
+mips_tlb_shootdown(const boolean_t selected[NCPUS])
 {
 	struct percpu *current = _my_percpu();
-	unsigned int pending[NCPUS] = { 0 };
 
-	for (struct percpu *cpu = percpu_array; cpu < percpu_array + NCPUS; cpu++) {
-		if (cpu == current || !cpu->tlb_online ||
-		    (pmap != PMAP_NULL && pmap != kernel_pmap && pmap != cpu->current_pmap))
-			continue;
-		pending[cpu - percpu_array] = 1;
-		__atomic_add_fetch(&cpu->tlb_request, 1, __ATOMIC_RELEASE);
+	for (unsigned int slot = 0; slot < NCPUS; slot++) {
+		struct percpu *cpu = &percpu_array[slot];
+
+		if (selected[slot] && cpu != current)
+			__atomic_add_fetch(&cpu->tlb_request, 1, __ATOMIC_RELEASE);
 	}
 	for (unsigned int slot = 0; slot < NCPUS; slot++) {
 		struct percpu *cpu = &percpu_array[slot];
-		unsigned int request = __atomic_load_n(&cpu->tlb_request, __ATOMIC_RELAXED);
+		unsigned int request;
 
-		if (pending[slot])
-			while (__atomic_load_n(&cpu->tlb_ack, __ATOMIC_ACQUIRE) != request)
-				cpu_pause();
+		if (!selected[slot] || cpu == current)
+			continue;
+		request = __atomic_load_n(&cpu->tlb_request, __ATOMIC_RELAXED);
+		while (__atomic_load_n(&cpu->tlb_ack, __ATOMIC_ACQUIRE) != request)
+			cpu_pause();
 	}
 }
 #endif
@@ -393,7 +405,9 @@ pmap_flush(pmap_t pmap)
 {
 	mips_tlb_flush();
 #if NCPUS > 1
-	mips_tlb_shootdown(pmap);
+	boolean_t selected[NCPUS] = { FALSE };
+	mips_tlb_select(pmap, selected);
+	mips_tlb_shootdown(selected);
 #endif
 }
 
@@ -737,7 +751,9 @@ install:
 	if (cached) {
 		mips_tlb_flush_addr(va);
 #if NCPUS > 1
-		mips_tlb_shootdown(pmap);
+		boolean_t selected[NCPUS] = { FALSE };
+		mips_tlb_select(pmap, selected);
+		mips_tlb_shootdown(selected);
 #endif
 	}
 	pmap_lock_release(spl);
@@ -816,6 +832,9 @@ pmap_page_protect(phys_addr_t pa, vm_prot_t prot)
 	pt_entry_t keep = pmap_prot_flags(prot);
 	struct pv_entry *released = NULL;
 	boolean_t flush = FALSE;
+#if NCPUS > 1
+	boolean_t selected[NCPUS] = { FALSE };
+#endif
 	spl_t spl;
 
 	if (head == NULL || keep == MIPS_PTE_ACCESS)
@@ -825,14 +844,27 @@ pmap_page_protect(phys_addr_t pa, vm_prot_t prot)
 	     entry != NULL && entry->pte != NULL;) {
 		boolean_t remove = (*entry->pte & keep) == 0;
 
-		flush |= pmap_reduce_pte(entry->pmap, entry->pte, keep, &released);
+		pmap_t pmap = entry->pmap;
+		if (pmap_reduce_pte(pmap, entry->pte, keep, &released)) {
+			flush = TRUE;
+#if NCPUS > 1
+			mips_tlb_select(pmap, selected);
+#endif
+		}
 		if (remove)
 			entry = &head->first;
 		else
 			entry = entry->next;
 	}
-	if (flush)
-		pmap_flush(PMAP_NULL);
+	if (flush) {
+#if NCPUS > 1
+		if (selected[_my_percpu() - percpu_array])
+			mips_tlb_flush();
+		mips_tlb_shootdown(selected);
+#else
+		mips_tlb_flush();
+#endif
+	}
 	pmap_lock_release(spl);
 	pv_free_list(released);
 }
@@ -982,6 +1014,9 @@ pmap_page_history(phys_addr_t pa, pt_entry_t mask, boolean_t clear)
 	struct pv_entry *entry;
 	pt_entry_t history;
 	boolean_t flush = FALSE;
+#if NCPUS > 1
+	boolean_t selected[NCPUS] = { FALSE };
+#endif
 	spl_t spl;
 
 	if (head == NULL)
@@ -995,10 +1030,20 @@ pmap_page_history(phys_addr_t pa, pt_entry_t mask, boolean_t clear)
 		if (clear && entry->pmap != kernel_pmap && (*entry->pte & mask)) {
 			*entry->pte &= ~mask;
 			flush = TRUE;
+#if NCPUS > 1
+			mips_tlb_select(entry->pmap, selected);
+#endif
 		}
 	}
-	if (flush)
-		pmap_flush(PMAP_NULL);
+	if (flush) {
+#if NCPUS > 1
+		if (selected[_my_percpu() - percpu_array])
+			mips_tlb_flush();
+		mips_tlb_shootdown(selected);
+#else
+		mips_tlb_flush();
+#endif
+	}
 	pmap_lock_release(spl);
 	return (history & mask) != 0;
 }

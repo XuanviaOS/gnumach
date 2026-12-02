@@ -479,6 +479,12 @@ delay(int usec)
 void
 machine_idle(int cpu)
 {
+#if NCPUS > 1
+  if (smp_get_numcpus() > 1) {
+    cpu_pause();
+    return;
+  }
+#endif
   asm volatile ("wait" ::: "memory");
 }
 
@@ -497,7 +503,7 @@ halt_cpu(void)
     mips_pmap_offline();
 #endif
   for (;;)
-    machine_idle(0);
+    asm volatile ("wait" ::: "memory");
 }
 
 void
