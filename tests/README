@@ -26,11 +26,24 @@ separate preprocessor command. If no target-specific MIG is found, the
 tests use the configured kernel MIG. Set USER_MIG explicitly when the test
 userspace uses a different ABI from the kernel (e.g. --enable-user32).
 
+`make run-mig-rpc` generates and compiles a userspace client and server
+with that MIG. It checks a 64-bit argument and result and a server-side
+error by sending real Mach messages between two threads in the guest.
+
 The i386 and x86_64 QEMU tests boot their ISO images through a PC BIOS.
 Install the GRUB i386-pc modules, or point GRUB_MKRESCUE at a separate
 installation with `make check GRUB_MKRESCUE='grub-mkrescue -d /path/to/i386-pc'`.
 When building i386 with a multilib `gcc -m32`, set `LD='ld -m elf_i386'`
 if the host linker defaults to 64-bit output.
+
+The GitHub Actions workflow runs cross-MIG generation and QEMU tests on
+all six architectures listed above. To run one job locally after running
+`autoreconf -fi` in both source trees:
+
+    $ bash tests/check-cross-ci.sh mips64el /path/to/mig /path/to/new-build
+
+Use a fresh build directory per architecture. This workflow covers Mach
+and MIG, not a booted Hurd distribution or the full glibc suite.
 
 On AArch64 virt, RISC-V virt, LoongArch virt and MIPS Malta, `make run-initrd`
 tests a newc archive containing a bootstrap program and a RAM disk. The
@@ -74,8 +87,9 @@ mailboxes), and MIPS Malta (`MIPS64R2-generic`, non-CPS). AArch64 and
 RISC-V accept up to eight configured CPUs; LoongArch and Malta accept
 up to four. On Malta, set the kernel option `mach-cpus=N` to match QEMU's
 `-smp N` when booting manually; without it only the boot CPU is used.
-The Malta port polls inter-CPU requests via per-CPU timer interrupts
-rather than using hardware IPIs. These tests are not a substitute for
+The Malta port polls inter-CPU requests in SMP idle loops and via
+per-CPU timer interrupts rather than using hardware IPIs. An idle SMP
+guest can therefore use host CPU time. These tests are not a substitute for
 physical hardware, CPU hotplug, or device interrupt coverage.
 
 Also, you can debug the existing tests, or a new one, by starting on one shell

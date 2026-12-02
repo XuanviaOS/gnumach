@@ -1,0 +1,82 @@
+name: Mach and MIG cross-architecture tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mig_ref:
+        description: Branch, tag, or commit from XuanviaOS/mig
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cross-tests:
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image || 'ubuntu:26.04' }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: i386
+            packages: gcc-multilib qemu-system-x86 grub-pc-bin grub-common xorriso
+          - arch: x86_64
+            packages: qemu-system-x86 grub-pc-bin grub-common xorriso
+          - arch: aarch64
+            packages: gcc-aarch64-linux-gnu qemu-system-arm
+          - arch: riscv64
+            packages: gcc-riscv64-linux-gnu qemu-system-riscv
+          - arch: loongarch64
+            packages: gcc-loongarch64-linux-gnu qemu-system-misc qemu-efi-loongarch64
+          - arch: mips64el
+            image: debian:trixie
+            packages: gcc-mips64el-linux-gnuabi64 qemu-system-mips
+    steps:
+      - name: Install build and emulation tools
+        shell: bash
+        env:
+          ARCH_PACKAGES: ${{ matrix.packages }}
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          read -ra arch_packages <<< "$ARCH_PACKAGES"
+          apt-get install -y --no-install-recommends autoconf automake bison \
+            build-essential ca-certificates cpio flex git patch python3 texinfo \
+            "${arch_packages[@]}"
+      - name: Check out Mach
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: gnumach
+          persist-credentials: false
+      - name: Check out MIG
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: XuanviaOS/mig
+          ref: ${{ inputs.mig_ref || 'main' }}
+          path: mig
+          persist-credentials: false
+      - name: Build and test
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          (cd gnumach && autoreconf -fi)
+          (cd mig && autoreconf -fi)
+          bash gnumach/tests/check-cross-ci.sh "$ARCH" mig build
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cross-tests-${{ matrix.arch }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            build/*.log
+            build/*/config.log
+            build/*/test-suite.log
+            build/*/tests/**/test-suite.log
+            build/mach/tests/*.raw
