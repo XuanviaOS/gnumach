@@ -50,6 +50,7 @@ EXTRA_DIST += \
 	$(COMMON_USER_TESTS:%=%.c) \
 	$(FP_USER_TESTS:%=%.c) \
 	tests/test-initrd.c \
+	tests/test-mig-rpc.defs \
 	tests/test-smp.c \
 	tests/test-virtio-blk.c \
 	tests/virtio-partitions.py \

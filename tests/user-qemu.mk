@@ -191,6 +191,17 @@ tests/errlist.c: $(addprefix $(srcdir)/include/mach/,message.h kern_return.h mig
 tests/module-%: $(srcdir)/tests/test-%.c $(SRC_TESTLIB) $(MACH_TESTINSTALL)
 	$(USER_CC) $(USER_CFLAGS) $(TESTCFLAGS) $< $(SRC_TESTLIB) -o $@
 
+tests/module-mig-rpc: $(srcdir)/tests/test-mig-rpc.c $(srcdir)/tests/test-mig-rpc.defs \
+		$(SRC_TESTLIB) $(MACH_TESTINSTALL) | $(MIG_OUTDIR)
+	$(USER_CPP) $(USER_CPPFLAGS) $(MIG_CPPFLAGS) -o $(MIG_OUTDIR)/test-mig-rpc.in \
+		$(srcdir)/tests/test-mig-rpc.defs
+	$(MIGCOMUSER) $(MIGCOMFLAGS) $(MIGCOMUFLAGS) \
+		-user $(MIG_OUTDIR)/test-mig-rpc.user.c -header $(MIG_OUTDIR)/test-mig-rpc.user.h \
+		-server $(MIG_OUTDIR)/test-mig-rpc.server.c -sheader $(MIG_OUTDIR)/test-mig-rpc.server.h \
+		< $(MIG_OUTDIR)/test-mig-rpc.in
+	$(USER_CC) $(USER_CFLAGS) $(TESTCFLAGS) $< $(SRC_TESTLIB) \
+		$(MIG_OUTDIR)/test-mig-rpc.user.c $(MIG_OUTDIR)/test-mig-rpc.server.c -o $@
+
 #
 # Avoid removal of module-% files after building the ISO file
 #
@@ -333,6 +344,7 @@ COMMON_USER_TESTS = \
 	tests/test-mach_host \
 	tests/test-gsync \
 	tests/test-machmsg \
+	tests/test-mig-rpc \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-task \

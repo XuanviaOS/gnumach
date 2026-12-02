@@ -1,0 +1,8 @@
+subsystem test_mig_rpc 10000;
+serverprefix server_;
+
+#include <mach/std_types.defs>
+
+routine transform (port : mach_port_t;
+                   value : uint64_t;
+                   out result : uint64_t);
