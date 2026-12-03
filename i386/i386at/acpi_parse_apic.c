@@ -31,11 +31,16 @@
 #include <kern/debug.h>
 #include <i386/vm_param.h>  /* phystokv */
 #include <i386/apic.h>      /* lapic, ioapic... */
+#include <i386/proc_reg.h>
 #include <i386at/acpi_parse_apic.h>
+#include <intel/pmap.h>
 #include <vm/vm_kern.h>
 
-static struct acpi_apic *apic_madt = NULL;
-unsigned lapic_addr;
+#define ACPI_BOOT_TABLE_MAX_SIZE (1024 * 1024)
+
+static uint64_t acpi_phys_limit;
+static uint64_t dmar_address;
+static boolean_t dmar_duplicate;
 uint32_t *hpet_addr;
 
 const char *
@@ -51,6 +56,8 @@ acpi_error_string(int err)
     case ACPI_NO_LAPIC:      return "cannot map the Local APIC";
     case ACPI_APIC_FAILURE:  return "no usable APIC CPU topology";
     case ACPI_FIT_FAILURE:   return "cannot size the accepted CPU list";
+    case ACPI_BAD_LENGTH:    return "invalid ACPI table length";
+    case ACPI_BAD_ADDRESS:   return "invalid ACPI physical address";
     default:                 return "unknown ACPI/APIC error";
     }
 }
@@ -62,31 +69,15 @@ static struct acpi_rsdp2 acpi_rsdp_store;
 static const struct acpi_rsdp2 *acpi_rsdp_verified = NULL;
 
 /*
- * acpi_print_info: shows by screen the ACPI's rsdp and rsdt virtual address
- * and the number of entries stored in RSDT table.
- *
- * Receives as input the references of RSDP and RSDT tables,
- * and the number of entries stored in RSDT.
- */
-void
-acpi_print_info(phys_addr_t rsdp, void *rsdt, int acpi_rsdt_n)
-{
-
-    printf("ACPI:\n");
-    printf(" rsdp = 0x%llx\n", (unsigned long long) rsdp);
-    printf(" rsdt/xsdt = 0x%p (n = %d)\n", rsdt, acpi_rsdt_n);
-}
-
-/*
  * acpi_checksum: calculates the checksum of an ACPI table.
  * Receives as input the virtual address of the table.
  *
  * Returns 0 if success, other value if error.
  */
 static uint8_t
-acpi_checksum(void *addr, uint32_t length)
+acpi_checksum(const void *addr, uint32_t length)
 {
-    uint8_t *bytes = addr;
+    const uint8_t *bytes = addr;
     uint8_t checksum = 0;
     unsigned int i;
 
@@ -244,10 +235,10 @@ acpi_rsdp_from_bios (void)
  * acpi_initialise() should be called before use.
  * Returns the reference to RSDP structure if success, 0 if failure.
  */
-static phys_addr_t
+static uint64_t
 acpi_get_sdt_base (int *is_64bit)
 {
-  phys_addr_t sdt_base = 0;
+  uint64_t sdt_base = 0;
 
   if (acpi_rsdp_verified != NULL)
     {
@@ -260,152 +251,109 @@ acpi_get_sdt_base (int *is_64bit)
   return sdt_base;
 }
 
-/*
- * acpi_get_rsdt: Get RSDT table reference from RSDP entries.
- *
- * Receives as input a reference for RSDP table
- * and a reference to store the number of entries of RSDT.
- *
- * Returns the reference to RSDT table if success, NULL if error.
- */
-static struct acpi_rsdt*
-acpi_get_rsdt(phys_addr_t rsdp_phys, int* acpi_rsdt_n)
+static uint64_t
+acpi_get_phys_limit(void)
 {
-    struct acpi_rsdt *rsdt = NULL;
-    int signature_check;
+    uint32_t eax = 0x80000000, ebx, ecx = 0, edx;
+    unsigned int bits = 36;
+    uint64_t limit;
 
-    rsdt = (struct acpi_rsdt*) kmem_map_aligned_table(rsdp_phys, sizeof(struct acpi_rsdt), VM_PROT_READ);
-
-    /* Check if the RSDT mapping is fine. */
-    if (rsdt == NULL)
-        return NULL;
-
-    /* Check is rsdt signature is equals to ACPI RSDT signature. */
-    signature_check = acpi_check_signature(rsdt->header.signature, ACPI_RSDT_SIG,
-                                           4*sizeof(uint8_t));
-
-    if (signature_check != ACPI_SUCCESS)
-        return NULL;
-
-    /* Calculated number of elements stored in rsdt. */
-    *acpi_rsdt_n = (rsdt->header.length - sizeof(rsdt->header))
-                   / sizeof(rsdt->entry[0]);
-
-    return rsdt;
-}
-
-/*
- * acpi_get_xsdt: Get XSDT table reference from RSDPv2 entries.
- *
- * Receives as input a reference for RSDPv2 table
- * and a reference to store the number of entries of XSDT.
- *
- * Returns the reference to XSDT table if success, NULL if error.
- */
-static struct acpi_xsdt*
-acpi_get_xsdt(phys_addr_t rsdp_phys, int* acpi_xsdt_n)
-{
-    struct acpi_xsdt *xsdt = NULL;
-    int signature_check;
-
-    xsdt = (struct acpi_xsdt*) kmem_map_aligned_table(rsdp_phys, sizeof(struct acpi_xsdt), VM_PROT_READ);
-
-    /* Check if the RSDT mapping is fine. */
-    if (xsdt == NULL)
-        return NULL;
-
-    /* Check is rsdt signature is equals to ACPI RSDT signature. */
-    signature_check = acpi_check_signature(xsdt->header.signature, ACPI_XSDT_SIG,
-                                           4*sizeof(uint8_t));
-
-    if (signature_check != ACPI_SUCCESS)
-        return NULL;
-
-    /* Calculated number of elements stored in rsdt. */
-    *acpi_xsdt_n = (xsdt->header.length - sizeof(xsdt->header))
-                   / sizeof(xsdt->entry[0]);
-
-    return xsdt;
-}
-
-/*
- * acpi_get_apic: get MADT/APIC table from RSDT entries.
- *
- * Receives as input the RSDT initial address,
- * and the number of entries of RSDT table.
- *
- * Returns a reference to APIC/MADT table if success, NULL if failure.
- * Also sets hpet_addr to base address of HPET.
- */
-static struct acpi_apic*
-acpi_get_apic(struct acpi_rsdt *rsdt, int acpi_rsdt_n)
-{
-    struct acpi_dhdr *descr_header;
-    struct acpi_apic *madt = NULL;
-    int check_signature;
-    uint64_t map_addr;
-
-    /* Search APIC entries in rsdt table. */
-    for (int i = 0; i < acpi_rsdt_n; i++) {
-        descr_header = (struct acpi_dhdr*) kmem_map_aligned_table(rsdt->entry[i], sizeof(struct acpi_dhdr),
-                                                                  VM_PROT_READ);
-
-        /* Check if the entry is a MADT */
-        check_signature = acpi_check_signature(descr_header->signature, ACPI_APIC_SIG, 4*sizeof(uint8_t));
-        if (check_signature == ACPI_SUCCESS)
-            madt = (struct acpi_apic*) descr_header;
-
-        /* Check if the entry is a HPET */
-        check_signature = acpi_check_signature(descr_header->signature, ACPI_HPET_SIG, 4*sizeof(uint8_t));
-        if (check_signature == ACPI_SUCCESS) {
-            map_addr = ((struct acpi_hpet *)descr_header)->address.addr64;
-            assert (map_addr != 0);
-            hpet_addr = (uint32_t *)kmem_map_aligned_table(map_addr, 1024, VM_PROT_READ | VM_PROT_WRITE);
-            printf("HPET at physical address 0x%llx\n", map_addr);
-        }
+    cpuid(eax, ebx, ecx, edx);
+    if (eax >= 0x80000008) {
+        eax = 0x80000008;
+        ecx = 0;
+        cpuid(eax, ebx, ecx, edx);
+        if ((eax & 0xff) >= 32 && (eax & 0xff) <= 52)
+            bits = eax & 0xff;
     }
 
-    return madt;
+    limit = ((uint64_t)pa_to_pte(UINT64_MAX) | (PAGE_SIZE - 1));
+    if (limit >= VM_PAGE_HIGHMEM_LIMIT)
+        limit = VM_PAGE_HIGHMEM_LIMIT - 1;
+    if (limit >= (UINT64_C(1) << bits))
+        limit = (UINT64_C(1) << bits) - 1;
+    return limit + 1;
 }
 
-/*
- * acpi_get_apic2: get MADT/APIC table from XSDT entries.
- *
- * Receives as input the XSDT initial address,
- * and the number of entries of XSDT table.
- *
- * Returns a reference to APIC/MADT table if success, NULL if failure.
- * Also sets hpet_addr to base address of HPET.
- */
-static struct acpi_apic*
-acpi_get_apic2(struct acpi_xsdt *xsdt, int acpi_xsdt_n)
+static boolean_t
+acpi_phys_range_valid(uint64_t address, vm_size_t length)
 {
-    struct acpi_dhdr *descr_header;
-    struct acpi_apic *madt = NULL;
-    int check_signature;
-    uint64_t map_addr;
+    return address != 0 && address < acpi_phys_limit
+        && length <= acpi_phys_limit - address;
+}
 
-    /* Search APIC entries in rsdt table. */
-    for (int i = 0; i < acpi_xsdt_n; i++) {
-        descr_header = (struct acpi_dhdr*) kmem_map_aligned_table(xsdt->entry[i], sizeof(struct acpi_dhdr),
-                                                                  VM_PROT_READ);
+static int
+acpi_copy_phys(uint64_t address, void *buffer, vm_size_t length)
+{
+    uint8_t *destination = buffer;
 
-        /* Check if the entry is an APIC. */
-        check_signature = acpi_check_signature(descr_header->signature, ACPI_APIC_SIG, 4*sizeof(uint8_t));
-        if (check_signature == ACPI_SUCCESS)
-            madt = (struct acpi_apic *)descr_header;
+    if (!acpi_phys_range_valid(address, length))
+        return ACPI_BAD_ADDRESS;
 
-        /* Check if the entry is a HPET. */
-        check_signature = acpi_check_signature(descr_header->signature, ACPI_HPET_SIG, 4*sizeof(uint8_t));
-        if (check_signature == ACPI_SUCCESS) {
-            map_addr = ((struct acpi_hpet *)descr_header)->address.addr64;
-            assert (map_addr != 0);
-            hpet_addr = (uint32_t *)kmem_map_aligned_table(map_addr, 1024, VM_PROT_READ | VM_PROT_WRITE);
-            printf("HPET at physical address 0x%llx\n", map_addr);
-        }
+    while (length != 0) {
+        vm_offset_t offset = address % PAGE_SIZE;
+        vm_size_t count = PAGE_SIZE - offset;
+        pmap_mapwindow_t *window;
+
+        if (count > length)
+            count = length;
+        window = pmap_get_mapwindow(pa_to_pte((phys_addr_t)address)
+                                   | INTEL_PTE_VALID | INTEL_PTE_NCACHE
+                                   | INTEL_PTE_WTHRU);
+        memcpy(destination, (const void *)(window->vaddr + offset), count);
+        pmap_put_mapwindow(window);
+        address += count;
+        destination += count;
+        length -= count;
     }
+    return ACPI_SUCCESS;
+}
 
-    return madt;
+static int
+acpi_validate_table(uint64_t address, const struct acpi_dhdr *header,
+                    vm_size_t minimum)
+{
+    uint8_t buffer[256];
+    uint8_t checksum = 0;
+    uint32_t length = header->length;
+
+    if (length < minimum || length > ACPI_BOOT_TABLE_MAX_SIZE)
+        return ACPI_BAD_LENGTH;
+    if (!acpi_phys_range_valid(address, length))
+        return ACPI_BAD_ADDRESS;
+
+    for (uint32_t offset = 0; offset < length;) {
+        uint32_t count = length - offset;
+        int error;
+
+        if (count > sizeof buffer)
+            count = sizeof buffer;
+        error = acpi_copy_phys(address + offset, buffer, count);
+        if (error != ACPI_SUCCESS)
+            return error;
+        checksum += acpi_checksum(buffer, count);
+        offset += count;
+    }
+    return checksum == 0 ? ACPI_SUCCESS : ACPI_BAD_CHECKSUM;
+}
+
+static void
+acpi_setup_hpet(uint64_t address, const struct acpi_dhdr *header)
+{
+    struct acpi_hpet hpet;
+    uint64_t register_base;
+
+    if (hpet_addr != NULL
+        || acpi_validate_table(address, header, sizeof hpet) != ACPI_SUCCESS
+        || acpi_copy_phys(address, &hpet, sizeof hpet) != ACPI_SUCCESS)
+        return;
+
+    register_base = hpet.address.addr64;
+    if (hpet.address.is_io == 0 && acpi_phys_range_valid(register_base, 1024))
+        hpet_addr = kmem_map_aligned_table(register_base, 1024,
+                                          VM_PROT_READ | VM_PROT_WRITE);
+    if (hpet_addr != NULL)
+        printf("HPET at physical address 0x%llx\n", (unsigned long long)register_base);
 }
 
 /*
@@ -415,20 +363,14 @@ acpi_get_apic2(struct acpi_xsdt *xsdt, int acpi_xsdt_n)
  * Receives as input the Local APIC entry in MADT/APIC table.
  */
 static void
-acpi_apic_add_lapic(struct acpi_apic_lapic *lapic_entry)
+acpi_apic_add_lapic(uint32_t apic_id, uint32_t flags)
 {
-    uint16_t apic_id;
-    int i;
-
-    /* If cpu flag is correct */
-    if (!(lapic_entry->flags & (ACPI_LAPIC_FLAG_ENABLED | ACPI_LAPIC_FLAG_CAPABLE)))
+    if (!(flags & ACPI_LAPIC_FLAG_ENABLED) || apic_id == UINT32_MAX)
         return;
 
-    apic_id = lapic_entry->apic_id & apic_id_mask;
-
-    for (i = 0; i < apic_get_numcpus(); i++) {
-        if (apic_get_cpu_apic_id(i) == apic_id)
-            return;
+    if (!lapic_x2_mode && apic_id > apic_id_mask) {
+        printf("APIC: LAPIC ID %#x requires x2APIC mode\n", apic_id);
+        return;
     }
 
     if (apic_add_cpu(apic_id) != 0)
@@ -455,8 +397,11 @@ acpi_apic_add_ioapic(struct acpi_apic_ioapic *ioapic_entry)
     io_apic.ioapic = (ApicIoUnit *)kmem_map_aligned_table(ioapic_entry->addr,
                                                           sizeof(ApicIoUnit),
                                                           VM_PROT_READ | VM_PROT_WRITE);
-    io_apic.ioapic->select.r = APIC_IO_VERSION;
-    io_apic.ngsis = ((io_apic.ioapic->window.r >> APIC_IO_ENTRIES_SHIFT) & 0xff) + 1;
+    if (io_apic.ioapic == NULL)
+        return;
+    volatile ApicIoUnit *registers = io_apic.ioapic;
+    registers->select.r = APIC_IO_VERSION;
+    io_apic.ngsis = ((registers->window.r >> APIC_IO_ENTRIES_SHIFT) & 0xff) + 1;
 
     /* Insert IOAPIC in the list. */
     apic_add_ioapic(io_apic);
@@ -494,75 +439,76 @@ acpi_apic_add_irq_override(struct acpi_apic_irq_override* irq_override)
  */
 
 static int
-acpi_apic_parse_table(struct acpi_apic *apic)
+acpi_apic_parse_table(uint64_t address, uint32_t length,
+                      uint64_t *lapic_address)
 {
-    struct acpi_apic_dhdr *apic_entry = NULL;
-    vm_offset_t end = 0;
+    boolean_t override_seen = FALSE;
 
-    /* Get the address of first APIC entry */
-    apic_entry = (struct acpi_apic_dhdr*) apic->entry;
+    for (uint32_t offset = sizeof(struct acpi_apic); offset < length;) {
+        uint64_t entry_address = address + offset;
+        struct acpi_apic_dhdr header;
+        union {
+            struct acpi_apic_lapic lapic;
+            struct acpi_apic_x2apic x2apic;
+            struct acpi_apic_ioapic ioapic;
+            struct acpi_apic_irq_override override;
+            struct acpi_apic_lapic_addr_override lapic_override;
+        } entry;
+        uint32_t size;
+        int error;
 
-    /* Get the end address of APIC table */
-    end = (vm_offset_t) apic + apic->header.length;
+        if (length - offset < sizeof header)
+            return ACPI_BAD_LENGTH;
+        error = acpi_copy_phys(entry_address, &header, sizeof header);
+        if (error != ACPI_SUCCESS)
+            return error;
+        if (header.length < sizeof header || header.length > length - offset)
+            return ACPI_BAD_LENGTH;
 
-    printf("APIC entry=0x%p end=0x%x\n", apic_entry, end);
-
-    while ((vm_offset_t)apic_entry + sizeof(struct acpi_apic_dhdr) <= end) {
-        struct acpi_apic_lapic *lapic_entry;
-        struct acpi_apic_ioapic *ioapic_entry;
-        struct acpi_apic_irq_override *irq_override_entry;
-
-        printf("APIC entry=0x%p end=0x%x\n", apic_entry, end);
-
-        if (apic_entry->length == 0) {
-            printf("APIC: zero-length MADT entry type %#x, stopping\n",
-                   apic_entry->type);
-            break;
+        if (lapic_address != NULL) {
+            size = header.type == ACPI_APIC_ENTRY_LAPIC_ADDR_OVERRIDE
+                ? sizeof entry.lapic_override : 0;
+        } else {
+            switch (header.type) {
+            case ACPI_APIC_ENTRY_LAPIC: size = sizeof entry.lapic; break;
+            case ACPI_APIC_ENTRY_IOAPIC: size = sizeof entry.ioapic; break;
+            case ACPI_APIC_ENTRY_IRQ_OVERRIDE: size = sizeof entry.override; break;
+            case ACPI_APIC_ENTRY_X2APIC: size = sizeof entry.x2apic; break;
+            default: size = 0; break;
+            }
         }
+        if (size > header.length)
+            return ACPI_BAD_LENGTH;
+        offset += header.length;
+        if (size == 0)
+            continue;
+        error = acpi_copy_phys(entry_address, &entry, size);
+        if (error != ACPI_SUCCESS)
+            return error;
 
-        /* Check entry type. */
-        switch(apic_entry->type) {
-
-        /* If APIC entry is a CPU's Local APIC. */
+        switch (header.type) {
+        case ACPI_APIC_ENTRY_LAPIC_ADDR_OVERRIDE:
+            if (override_seen || size != header.length)
+                return ACPI_BAD_LENGTH;
+            override_seen = TRUE;
+            *lapic_address = entry.lapic_override.address;
+            break;
         case ACPI_APIC_ENTRY_LAPIC:
-            lapic_entry = (struct acpi_apic_lapic*) apic_entry;
-            acpi_apic_add_lapic(lapic_entry);
+            if (entry.lapic.apic_id != UINT8_MAX)
+                acpi_apic_add_lapic(entry.lapic.apic_id
+                                    & (lapic_x2_mode ? UINT8_MAX : apic_id_mask),
+                                    entry.lapic.flags);
             break;
-
-        /* If APIC entry is an IOAPIC. */
         case ACPI_APIC_ENTRY_IOAPIC:
-
-            /* Store IOAPIC data. */
-            ioapic_entry = (struct acpi_apic_ioapic*) apic_entry;
-            acpi_apic_add_ioapic(ioapic_entry);
-
+            acpi_apic_add_ioapic(&entry.ioapic);
             break;
-
-        /* If APIC entry is a IRQ Override. */
         case ACPI_APIC_ENTRY_IRQ_OVERRIDE:
-
-            /* Store IRQ Override data. */
-            irq_override_entry = (struct acpi_apic_irq_override*) apic_entry;
-            acpi_apic_add_irq_override(irq_override_entry);
+            acpi_apic_add_irq_override(&entry.override);
             break;
-
         case ACPI_APIC_ENTRY_X2APIC:
-            printf("APIC: x2APIC entry (type %d) unsupported, ignored\n",
-                   apic_entry->type);
-            break;
-
-        case ACPI_APIC_ENTRY_NONMASK_IRQ:
-            break;
-
-        /* FIXME: There is another unhandled case */
-        default:
-            printf("Unhandled APIC entry type 0x%x\n", apic_entry->type);
+            acpi_apic_add_lapic(entry.x2apic.apic_id, entry.x2apic.flags);
             break;
         }
-
-        /* Get next APIC entry. */
-        apic_entry = (struct acpi_apic_dhdr*)((vm_offset_t) apic_entry
-                                              + apic_entry->length);
     }
 
     return ACPI_SUCCESS;
@@ -584,42 +530,44 @@ acpi_apic_parse_table(struct acpi_apic *apic)
  */
 
 static int
-acpi_apic_setup(struct acpi_apic *apic)
+acpi_apic_setup(uint64_t address, const struct acpi_apic *apic)
 {
-    ApicLocalUnit* lapic_unit;
+    uint64_t lapic_address = apic->lapic_addr;
     uint8_t ncpus, nioapics;
+    int error;
 
-    /* map common lapic address */
-    lapic_addr = apic->lapic_addr;
-    lapic_unit = kmem_map_aligned_table(apic->lapic_addr, sizeof(ApicLocalUnit),
-                                        VM_PROT_READ | VM_PROT_WRITE);
+    error = acpi_apic_parse_table(address, apic->header.length, &lapic_address);
+    if (error != ACPI_SUCCESS)
+        return error;
 
-    if (lapic_unit == NULL)
-        return ACPI_NO_LAPIC;
+    lapic_init_mode();
+    if (!lapic_x2_mode) {
+        ApicLocalUnit *lapic_unit;
 
-    apic_lapic_init(lapic_unit);
+        if (lapic_address % PAGE_SIZE != 0
+            || !acpi_phys_range_valid(lapic_address, sizeof *lapic_unit))
+            return ACPI_BAD_ADDRESS;
+        lapic_unit = kmem_map_aligned_table(lapic_address, sizeof *lapic_unit,
+                                           VM_PROT_READ | VM_PROT_WRITE);
+        if (lapic_unit == NULL)
+            return ACPI_NO_LAPIC;
+        apic_lapic_init(lapic_unit);
+    }
 
     fix_apic_id_mask();
 
     if (apic_add_cpu(apic_get_current_cpu()) != 0)
         return ACPI_APIC_FAILURE;
 
-    acpi_apic_parse_table(apic);
+    error = acpi_apic_parse_table(address, apic->header.length, NULL);
+    if (error != ACPI_SUCCESS)
+        return error;
 
     ncpus = apic_get_numcpus();
     nioapics = apic_get_num_ioapics();
 
     if (ncpus == 0 || nioapics == 0 || ncpus > NCPUS)
         return ACPI_APIC_FAILURE;
-
-    /* Refit the apic-cpu array. */
-    if(ncpus < NCPUS) {
-        int refit = apic_refit_cpulist();
-        if (refit != 0)
-            return ACPI_FIT_FAILURE;
-    }
-
-    apic_generate_cpu_id_lut();
 
     return ACPI_SUCCESS;
 }
@@ -635,81 +583,158 @@ acpi_apic_setup(struct acpi_apic *apic)
 int
 acpi_apic_init(void)
 {
-    phys_addr_t rsdp = 0;
-    struct acpi_rsdt *rsdt = 0;
-    struct acpi_xsdt *xsdt = 0;
-    int acpi_rsdt_n;
-    int ret_acpi_setup;
-    int apic_init_success = 0;
+    uint64_t root_address, madt_address = 0;
+    struct acpi_dhdr root, header;
+    struct acpi_apic madt;
+    size_t entry_size;
+    uint32_t root_length;
     int is_64bit = 0;
-    uint8_t checksum;
+    int error, madt_error = ACPI_NO_APIC;
 
-    /* Try to get the RSDP physical address. */
-    rsdp = acpi_get_sdt_base (&is_64bit);
-    if (rsdp == 0)
+    root_address = acpi_get_sdt_base(&is_64bit);
+    if (root_address == 0)
         return ACPI_NO_RSDP;
 
-    if (!is_64bit) {
-        /* Try to get the RSDT pointer. */
-        rsdt = acpi_get_rsdt(rsdp, &acpi_rsdt_n);
-        if (rsdt == NULL)
-            return ACPI_NO_RSDT;
+    acpi_phys_limit = acpi_get_phys_limit();
+    error = acpi_copy_phys(root_address, &root, sizeof root);
+    if (error != ACPI_SUCCESS)
+        return error;
+    if (acpi_check_signature(root.signature,
+                             is_64bit ? ACPI_XSDT_SIG : ACPI_RSDT_SIG, 4))
+        return ACPI_BAD_SIGNATURE;
 
-        checksum = acpi_checksum((void *)rsdt, rsdt->header.length);
-        if (checksum != 0)
-            return ACPI_BAD_CHECKSUM;
+    entry_size = is_64bit ? sizeof(uint64_t) : sizeof(uint32_t);
+    root_length = root.length;
+    if (root_length < sizeof root || (root_length - sizeof root) % entry_size)
+        return ACPI_BAD_LENGTH;
+    error = acpi_validate_table(root_address, &root, sizeof root);
+    if (error != ACPI_SUCCESS)
+        return error;
 
-        /* Try to get the APIC table pointer. */
-        apic_madt = acpi_get_apic(rsdt, acpi_rsdt_n);
-        if (apic_madt == NULL)
-            return ACPI_NO_APIC;
+    for (uint32_t offset = sizeof root; offset < root_length; offset += entry_size) {
+        uint64_t address = 0;
 
-        checksum = acpi_checksum((void *)apic_madt, apic_madt->header.length);
-        if (checksum != 0)
-            return ACPI_BAD_CHECKSUM;
-
-        /* Print the ACPI tables addresses. */
-        acpi_print_info(rsdp, rsdt, acpi_rsdt_n);
-
-    } else {
-	/* Try to get the XSDT pointer. */
-        xsdt = acpi_get_xsdt(rsdp, &acpi_rsdt_n);
-        if (xsdt == NULL)
-            return ACPI_NO_RSDT;
-
-        checksum = acpi_checksum((void *)xsdt, xsdt->header.length);
-        if (checksum != 0)
-            return ACPI_BAD_CHECKSUM;
-
-        /* Try to get the APIC table pointer. */
-        apic_madt = acpi_get_apic2(xsdt, acpi_rsdt_n);
-        if (apic_madt == NULL)
-            return ACPI_NO_APIC;
-
-        checksum = acpi_checksum((void *)apic_madt, apic_madt->header.length);
-        if (checksum != 0)
-            return ACPI_BAD_CHECKSUM;
-
-        /* Print the ACPI tables addresses. */
-        acpi_print_info(rsdp, xsdt, acpi_rsdt_n);
+        error = acpi_copy_phys(root_address + offset, &address, entry_size);
+        if (error != ACPI_SUCCESS)
+            return error;
+        if (acpi_copy_phys(address, &header, sizeof header) != ACPI_SUCCESS)
+            continue;
+        if (acpi_check_signature(header.signature, ACPI_APIC_SIG, 4) == 0
+            && madt_address == 0) {
+            madt_error = acpi_validate_table(address, &header, sizeof madt);
+            if (madt_error == ACPI_SUCCESS)
+                madt_address = address;
+        }
+        if (acpi_check_signature(header.signature, "DMAR", 4) == 0) {
+            if (dmar_address != 0)
+                dmar_duplicate = TRUE;
+            else
+                dmar_address = address;
+        }
+        if (acpi_check_signature(header.signature, ACPI_HPET_SIG, 4) == 0)
+            acpi_setup_hpet(address, &header);
     }
 
-    apic_init_success = apic_data_init();
-    if (apic_init_success != ACPI_SUCCESS)
+    printf("ACPI: %s at physical address 0x%llx (n = %u)\n",
+           is_64bit ? ACPI_XSDT_SIG : ACPI_RSDT_SIG,
+           (unsigned long long)root_address,
+           (unsigned int)((root_length - sizeof root) / entry_size));
+    if (madt_address == 0)
+        return madt_error;
+    error = acpi_copy_phys(madt_address, &madt, sizeof madt);
+    if (error != ACPI_SUCCESS)
+        return error;
+
+    error = acpi_apic_setup(madt_address, &madt);
+    if (error != ACPI_SUCCESS)
+        return error;
+
+    apic_print_info();
+    return ACPI_SUCCESS;
+}
+
+int
+acpi_get_dmar_ioapics(struct acpi_dmar_ioapic *controllers,
+                     unsigned int *address_bits)
+{
+    struct {
+        struct acpi_dhdr header;
+        uint8_t haw, flags, reserved[10];
+    } __attribute__((packed)) table;
+    unsigned int scope_mask = 0;
+    unsigned int count = apic_get_num_ioapics();
+
+    if (!dmar_address || dmar_duplicate)
+        return ACPI_BAD_SIGNATURE;
+    int error = acpi_copy_phys(dmar_address, &table, sizeof table);
+    if (error != ACPI_SUCCESS)
+        return error;
+    error = acpi_validate_table(dmar_address, &table.header, sizeof table);
+    if (error != ACPI_SUCCESS)
+        return error;
+    if (!(table.flags & 1) || (table.flags & 2) || table.haw < 31 || table.haw > 63)
         return ACPI_APIC_FAILURE;
 
-    /*
-     * Starts the parsing of APIC table, to find the APIC structures.
-     * and enumerate them. This function also find the common Local APIC address.
-     */
-    ret_acpi_setup = acpi_apic_setup(apic_madt);
-    if (ret_acpi_setup != ACPI_SUCCESS)
-        return ret_acpi_setup;
+    for (uint32_t offset = sizeof table; offset < table.header.length;) {
+        struct {
+            uint16_t type, length;
+        } header;
+        struct {
+            uint8_t flags, reserved;
+            uint16_t segment;
+            uint64_t address;
+        } __attribute__((packed)) unit;
+        uint32_t remaining = table.header.length - offset;
 
-    /* Prints a table with the list of each cpu and each IOAPIC with its APIC ID. */
-    apic_print_info();
+        if (remaining < sizeof header
+            || acpi_copy_phys(dmar_address + offset, &header, sizeof header) != ACPI_SUCCESS
+            || header.length < sizeof header || header.length > remaining)
+            return ACPI_BAD_LENGTH;
+        uint64_t address = dmar_address + offset + sizeof header;
+        offset += header.length;
+        if (header.type != 0)
+            continue;
+        if (header.length < sizeof header + sizeof unit
+            || acpi_copy_phys(address, &unit, sizeof unit) != ACPI_SUCCESS)
+            return ACPI_APIC_FAILURE;
 
-    return ACPI_SUCCESS;
+        remaining = header.length - sizeof header - sizeof unit;
+        address += sizeof unit;
+        while (remaining != 0) {
+            struct {
+                uint8_t type, length, reserved[2], id, bus;
+            } scope;
+
+            if (remaining < sizeof scope
+                || acpi_copy_phys(address, &scope, sizeof scope) != ACPI_SUCCESS
+                || scope.length < sizeof scope || scope.length > remaining)
+                return ACPI_BAD_LENGTH;
+            if (scope.type == 3) {
+                uint8_t path[2];
+                if (!unit.address || unit.address % PAGE_SIZE != 0
+                    || !acpi_phys_range_valid(unit.address, PAGE_SIZE)
+                    || scope.length != sizeof scope + sizeof path
+                    || acpi_copy_phys(address + sizeof scope, path, sizeof path) != ACPI_SUCCESS
+                    || path[0] > 31 || path[1] > 7)
+                    return ACPI_APIC_FAILURE;
+                unsigned int controller;
+                for (controller = 0; controller < count; controller++)
+                    if (apic_get_ioapic(controller)->apic_id == scope.id)
+                        break;
+                if (controller == count || (scope_mask & (1u << controller)))
+                    return ACPI_APIC_FAILURE;
+                scope_mask |= 1u << controller;
+                controllers[controller] = (struct acpi_dmar_ioapic){
+                    .registers = unit.address,
+                    .source_id = (scope.bus << 8) | (path[0] << 3) | path[1],
+                };
+            }
+            remaining -= scope.length;
+            address += scope.length;
+        }
+    }
+    *address_bits = table.haw + 1;
+    return count && scope_mask == (1u << count) - 1 ? ACPI_SUCCESS : ACPI_APIC_FAILURE;
 }
 
 static const struct acpi_rsdp2 *

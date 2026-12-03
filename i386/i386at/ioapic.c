@@ -25,19 +25,34 @@
 #include <i386/hardclock.h>
 #include <i386at/kd.h>
 #include <i386at/idt.h>
+#include <i386at/vtd_irq.h>
 #include <i386/pio.h>
 #include <i386/pit.h>
 #include <i386/pic.h> /* only for macros */
+#include <i386/proc_reg.h>
 #include <i386/smp.h>
 #include <mach/machine.h>
+#include <kern/assert.h>
+#include <kern/mach_clock.h>
 #include <kern/printf.h>
+#include <kern/machine.h>
 #include <kern/timer.h>
 #include <kern/lock.h>
 #include <device/irq_status.h>
 
-static int has_irq_specific_eoi = 0;
-int timer_pin;
+static struct {
+    uint8_t controller;
+    uint8_t pin;
+    boolean_t valid;
+} irq_routes[NINTR];
+static unsigned int next_irq_cpu = 1;
+static uint32_t ioapic_destination_limit = UINT8_MAX;
+static boolean_t ioapic_vtd_remap;
+static boolean_t bsp_uses_local_timer;
 int pic_mode = ACPI_PICMODE_APIC;
+
+#define IOAPIC_REMAP_FORMAT (1u << 16)
+#define IOAPIC_REMAP_INDEX_SHIFT 17
 
 uint32_t lapic_timer_val = 0;
 uint32_t calibrated_ticks = 0;
@@ -47,87 +62,14 @@ int spl_init = 0;
 
 def_simple_lock_irq_data(static, ioapic_lock)	/* Lock for non-atomic window accesses to ioapic */
 
-int iunit[NINTR] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-                    16, 17, 18, 19, 20, 21, 22, 23,
-		    24, 25, 26, 27, 28, 29, 30, 31,
-		    /* 2nd IOAPIC */
-		    32, 33, 34, 35, 36, 37, 38, 39,
-		    40, 41, 42, 43, 44, 45, 46, 47,
-		    48, 49, 50, 51, 52, 53, 54, 55,
-		    56, 57, 58, 59, 60, 61, 62, 63 };
+int iunit[NINTR];
 
 interrupt_handler_fn ivect[NINTR] = {
-    /* 00 */	(interrupt_handler_fn)hardclock,
-    /* 01 */	kdintr,		/* kdintr, ... */
-    /* 02 */	intnull,
-    /* 03 */	intnull,	/* lnpoll, comintr, ... */
-
-    /* 04 */	intnull,	/* comintr, ... */
-    /* 05 */	intnull,	/* comintr, wtintr, ... */
-    /* 06 */	intnull,	/* fdintr, ... */
-    /* 07 */	intnull,	/* qdintr, ... */
-
-    /* 08 */	intnull,
-    /* 09 */	intnull,	/* ether */
-    /* 10 */	intnull,
-    /* 11 */	intnull,
-
-    /* 12 */	intnull,
-    /* 13 */	fpintr,		/* always */
-    /* 14 */	intnull,	/* hdintr, ... */
-    /* 15 */	intnull,	/* ??? */
-
-    /* 16 */	intnull,	/* PIRQA */
-    /* 17 */	intnull,	/* PIRQB */
-    /* 18 */	intnull,	/* PIRQC */
-    /* 19 */	intnull,	/* PIRQD */
-    /* 20 */	intnull,	/* PIRQE */
-    /* 21 */	intnull,	/* PIRQF */
-    /* 22 */	intnull,	/* PIRQG */
-    /* 23 */	intnull,	/* PIRQH */
-
-    /* 24 */	intnull,
-    /* 25 */	intnull,
-    /* 26 */	intnull,
-    /* 27 */	intnull,
-    /* 28 */	intnull,
-    /* 29 */	intnull,
-    /* 30 */	intnull,
-    /* 31 */	intnull,
-
-    /* 32 */	intnull,
-    /* 33 */	intnull,
-    /* 34 */	intnull,
-    /* 35 */	intnull,
-    /* 36 */	intnull,
-    /* 37 */	intnull,
-    /* 38 */	intnull,
-    /* 39 */	intnull,
-    /* 40 */	intnull,
-    /* 41 */	intnull,
-    /* 42 */	intnull,
-    /* 43 */	intnull,
-    /* 44 */	intnull,
-    /* 45 */	intnull,
-    /* 46 */	intnull,
-    /* 47 */	intnull,
-    /* 48 */	intnull,
-    /* 49 */	intnull,
-    /* 50 */	intnull,
-    /* 51 */	intnull,
-    /* 52 */	intnull,
-    /* 53 */	intnull,
-    /* 54 */	intnull,
-    /* 55 */	intnull,
-
-    /* 56 */	intnull,
-    /* 57 */	intnull,
-    /* 58 */	intnull,
-    /* 59 */	intnull,
-    /* 60 */	intnull,
-    /* 61 */	intnull,
-    /* 62 */	intnull,
-    /* 63 */	intnull,
+    [0] = (interrupt_handler_fn)hardclock,
+    [1] = kdintr,
+    [2 ... 12] = intnull,
+    [13] = fpintr,
+    [14 ... NINTR - 1] = intnull,
 };
 
 struct irqinfo irqinfo[NINTR];
@@ -211,12 +153,6 @@ ioapic_version(int apic)
     return (ioapic_read(apic, APIC_IO_VERSION) >> APIC_IO_VERSION_SHIFT) & 0xff;
 }
 
-static int
-ioapic_gsis(int apic)
-{
-    return ((ioapic_read(apic, APIC_IO_VERSION) >> APIC_IO_ENTRIES_SHIFT) & 0xff) + 1;
-}
-
 static void timer_expiry_callback(void *arg)
 {
     volatile int *done = arg;
@@ -236,7 +172,7 @@ timer_measure_10x_apic_hz(void)
     printf("timer calibration...");
 
     /* Set APIC timer */
-    lapic->init_count.r = start;
+    lapic_write(init_count, start);
 
     /* Delay for 10 ticks (10 * 1/hz seconds) */
     set_timeout(&tmp_timer, 10);
@@ -245,11 +181,11 @@ timer_measure_10x_apic_hz(void)
     } while (!done);
 
     /* Stop APIC timer */
-    lapic->lvt_timer.r |= LAPIC_DISABLE;
+    lapic_write(lvt_timer, lapic_read(lvt_timer) | LAPIC_DISABLE);
 
     printf(" done\n");
 
-    return start - lapic->cur_count.r;
+    return start - lapic_read(cur_count);
 }
 
 void
@@ -258,12 +194,23 @@ calibrate_lapic_timer(void)
     spl_t s;
 
     /* Set one-shot timer */
-    lapic->divider_config.r = LAPIC_TIMER_DIVIDE_2;
-    lapic->lvt_timer.r = IOAPIC_INT_BASE;
+    lapic_write(divider_config, LAPIC_TIMER_DIVIDE_2);
+    lapic_write(lvt_timer, IOAPIC_INT_BASE);
 
     /* Measure number of APIC timer ticks in 10 mach ticks
      * divide by 10 because we want to know how many in 1 tick */
     if (!calibrated_ticks) {
+        if (bsp_uses_local_timer) {
+            lapic_write(lvt_timer, IOAPIC_INT_BASE | LAPIC_DISABLE);
+            lapic_write(init_count, UINT32_MAX);
+            pit_mdelay(10);
+            calibrated_ticks = (uint64_t)(UINT32_MAX - lapic_read(cur_count))
+                               * 100 / hz;
+            if (!calibrated_ticks)
+                panic("LAPIC: timer calibration failed");
+            return;
+        }
+        unmask_irq(0);
         s = splhigh();
         spl0();
         calibrated_ticks = timer_measure_10x_apic_hz() / 10;
@@ -275,40 +222,116 @@ void
 lapic_enable_timer(void)
 {
     /* Set up counter */
-    lapic->init_count.r = calibrated_ticks;
-    lapic->divider_config.r = LAPIC_TIMER_DIVIDE_2;
+    lapic_write(init_count, calibrated_ticks);
+    lapic_write(divider_config, LAPIC_TIMER_DIVIDE_2);
 
     /* Set the timer to interrupt periodically on remapped timer GSI */
-    lapic->lvt_timer.r = IOAPIC_INT_BASE | LAPIC_TIMER_PERIODIC;
+    lapic_write(lvt_timer, IOAPIC_INT_BASE | LAPIC_TIMER_PERIODIC);
 
     /* Some buggy hardware requires this set again */
-    lapic->divider_config.r = LAPIC_TIMER_DIVIDE_2;
+    lapic_write(divider_config, LAPIC_TIMER_DIVIDE_2);
 
     /* Enable interrupts for the first time */
     printf("LAPIC timer configured on cpu%d\n", cpu_number());
 }
 
 void
-ioapic_toggle(int pin, int mask)
+ioapic_toggle(int irq, int mask)
 {
-    int apic = 0;
-    ioapic_toggle_entry(apic, pin, mask);
+    if ((unsigned int)irq < NINTR && irq_routes[irq].valid)
+        ioapic_toggle_entry(irq_routes[irq].controller, irq_routes[irq].pin, mask);
+}
+
+static boolean_t
+ioapic_kvm_extended_destination(void)
+{
+    unsigned int eax = 1, ebx, ecx = 0, edx;
+
+    if (!lapic_x2_mode)
+        return FALSE;
+    cpuid(eax, ebx, ecx, edx);
+    if (!(ecx & (1u << 31)))
+        return FALSE;
+
+    for (unsigned int base = 0x40000000; base < 0x40010000; base += 0x100) {
+        eax = base;
+        ecx = 0;
+        cpuid(eax, ebx, ecx, edx);
+        if (ebx != 0x4b4d564b || ecx != 0x564b4d56 || edx != 0x0000004d
+            || eax < base + 1)
+            continue;
+
+        eax = base + 1;
+        ecx = 0;
+        cpuid(eax, ebx, ecx, edx);
+        return (eax & (1u << 15)) != 0;
+    }
+    return FALSE;
+}
+
+static void
+ioapic_set_destination(struct ioapic_route_entry *entry, uint32_t destination)
+{
+    assert(destination < ioapic_destination_limit);
+    entry->dest = destination & UINT8_MAX;
+    entry->virt_dest = destination >> 8;
 }
 
 void
-ioapic_irq_eoi(int pin)
+ioapic_route_user_irq(unsigned int irq)
 {
-    /* FIXME: multiple ioapics (not always zero) */
-    int apic = 0;
+    if (irq >= NINTR || !irq_routes[irq].valid)
+        return;
+
+    spl_t ipl = simple_lock_irq(&ioapic_lock);
+    unsigned int count = apic_get_numcpus();
+    for (unsigned int scanned = 0; scanned < count; scanned++) {
+        unsigned int cpu = next_irq_cpu % count;
+        next_irq_cpu = cpu + 1;
+        uint32_t destination = apic_get_cpu_apic_id(cpu);
+
+        if ((!ioapic_vtd_remap && destination >= ioapic_destination_limit)
+            || !__atomic_load_n(&machine_slot[cpu].running, __ATOMIC_ACQUIRE))
+            continue;
+
+        struct ioapic_route_entry entry;
+        unsigned int controller = irq_routes[irq].controller;
+        unsigned int pin = irq_routes[irq].pin;
+        ioapic_read_entry(controller, pin, &entry);
+        assert(entry.mask == IOAPIC_MASK_DISABLED);
+        if (ioapic_vtd_remap)
+            vtd_irq_move(irq, destination);
+        else {
+            ioapic_set_destination(&entry, destination);
+            ioapic_write_entry(controller, pin, entry);
+        }
+        break;
+    }
+    simple_unlock_irq(ipl, &ioapic_lock);
+}
+
+boolean_t
+ioapic_bsp_uses_local_timer(void)
+{
+    return bsp_uses_local_timer;
+}
+
+void
+ioapic_irq_eoi(int irq)
+{
     union ioapic_route_entry_union oldentry, entry;
 
-    if (pin == 0)
-        goto skip_specific_eoi;
+    lapic_eoi();
+    if ((unsigned int)irq >= NINTR || !irq_routes[irq].valid
+        || irqinfo[irq].trigger != IOAPIC_LEVEL_TRIGGERED
+        || !(lapic_read(spurious_vector) & LAPIC_ENABLE_DIRECTED_EOI))
+        return;
 
+    int apic = irq_routes[irq].controller;
+    int pin = irq_routes[irq].pin;
     spl_t s = simple_lock_irq(&ioapic_lock);
 
-    if (!has_irq_specific_eoi) {
-      // XXX Linux conditions on trigger mode: if (irqinfo[pin].trigger) {
+    if (ioapic_version(apic) < 0x20) {
         /* Workaround for old IOAPICs with no specific EOI */
 
         /* Mask the pin and change to edge triggered */
@@ -320,46 +343,24 @@ ioapic_irq_eoi(int pin)
 
         /* Restore level entry */
         ioapic_write_entry(apic, pin, oldentry.both);
-      //}
     } else {
         volatile ApicIoUnit *ioapic = apic_get_ioapic(apic)->ioapic;
-        ioapic->eoi.r = irqinfo[pin].vector;
+        ioapic->eoi.r = irqinfo[irq].vector;
     }
 
     simple_unlock_irq(s, &ioapic_lock);
 
-skip_specific_eoi:
-    lapic_eoi ();
 }
 
 static unsigned int
 override_irq(IrqOverrideData *override, union ioapic_route_entry_union *entry)
 {
-    if (override->flags & APIC_IRQ_OVERRIDE_TRIGGER_MASK) {
-        entry->both.trigger = (override->flags & APIC_IRQ_OVERRIDE_LEVEL_TRIGGERED) ?
-                              IOAPIC_LEVEL_TRIGGERED : IOAPIC_EDGE_TRIGGERED;
-    } else {
-        if (override->bus == 0) {
-            /* ISA is edge-triggered by default */
-            entry->both.trigger = IOAPIC_EDGE_TRIGGERED;
-        } else {
-            entry->both.trigger = IOAPIC_LEVEL_TRIGGERED;
-        }
-    }
-
-    if (override->flags & APIC_IRQ_OVERRIDE_POLARITY_MASK) {
-        entry->both.polarity = (override->flags & APIC_IRQ_OVERRIDE_ACTIVE_LOW) ?
-                               IOAPIC_ACTIVE_LOW : IOAPIC_ACTIVE_HIGH;
-    } else {
-        if (override->bus == 0) {
-            /* EISA is active-low for level-triggered interrupts */
-            if (entry->both.trigger == IOAPIC_LEVEL_TRIGGERED) {
-                entry->both.polarity = IOAPIC_ACTIVE_LOW;
-            } else {
-                entry->both.polarity = IOAPIC_ACTIVE_HIGH;
-            }
-        }
-    }
+    entry->both.trigger = (override->flags & APIC_IRQ_OVERRIDE_TRIGGER_MASK)
+                          == APIC_IRQ_OVERRIDE_LEVEL_TRIGGERED
+                          ? IOAPIC_LEVEL_TRIGGERED : IOAPIC_EDGE_TRIGGERED;
+    entry->both.polarity = (override->flags & APIC_IRQ_OVERRIDE_POLARITY_MASK)
+                           == APIC_IRQ_OVERRIDE_ACTIVE_LOW
+                           ? IOAPIC_ACTIVE_LOW : IOAPIC_ACTIVE_HIGH;
     printf("IRQ override: pin=%d gsi=%d trigger=%s polarity=%s\n",
            override->irq, override->gsi,
            entry->both.trigger == IOAPIC_LEVEL_TRIGGERED ? "LEVEL" : "EDGE",
@@ -369,123 +370,95 @@ override_irq(IrqOverrideData *override, union ioapic_route_entry_union *entry)
 }
 
 void
-ioapic_configure(void)
+ioapic_configure(uint32_t bsp_apic_id)
 {
-    /* Assume first IO APIC maps to GSI base 0 */
-    int gsi, apic = 0, pin;
-    IrqOverrideData *irq_over;
-    int timer_gsi;
-    int version = ioapic_version(apic);
-    int ngsis = ioapic_gsis(apic);
-    int ngsis2 = 0;
-
-    if (version >= 0x20) {
-        has_irq_specific_eoi = 1;
+    ioapic_vtd_remap = vtd_irq_requested();
+    if (!ioapic_vtd_remap && ioapic_kvm_extended_destination()) {
+        ioapic_destination_limit = 1u << 15;
+        printf("IOAPIC: KVM extended destinations enabled\n");
     }
 
-    printf("IOAPIC version 0x%x\n", version);
+    uint32_t destination = bsp_apic_id;
+    if (!ioapic_vtd_remap && destination >= ioapic_destination_limit) {
+        for (unsigned int cpu = 1; cpu < apic_get_numcpus(); cpu++) {
+            destination = apic_get_cpu_apic_id(cpu);
+            if (destination < ioapic_destination_limit)
+                break;
+        }
+        if (destination < ioapic_destination_limit)
+            bsp_uses_local_timer = TRUE;
+        else {
+            printf("IOAPIC: no direct destination; using interrupt remapping\n");
+            ioapic_vtd_remap = TRUE;
+            destination = bsp_apic_id;
+        }
+    }
+    if (ioapic_vtd_remap)
+        vtd_irq_prepare();
 
-    /* Disable IOAPIC interrupts and set spurious interrupt */
-    lapic->spurious_vector.r = IOAPIC_SPURIOUS_BASE;
-
+    lapic_write(spurious_vector, IOAPIC_SPURIOUS_BASE);
     union ioapic_route_entry_union entry = {{0, 0}};
 
     entry.both.delvmode = IOAPIC_FIXED;
     entry.both.destmode = IOAPIC_PHYSICAL;
     entry.both.mask = IOAPIC_MASK_DISABLED;
-    /* This does not use apic_id_mask because
-     * the IOAPIC seems to use what is actually set
-     * in lapic's apic_id register.
-     */
-    entry.both.dest = lapic->apic_id.r >> 24;
+    if (!ioapic_vtd_remap)
+        ioapic_set_destination(&entry.both, destination);
 
-    /* ISA legacy IRQs */
-    for (pin = 0; pin < 14; pin++) {
-        gsi = pin;
-
-        /* Legacy interrupts are on rising edge */
-        entry.both.trigger = IOAPIC_EDGE_TRIGGERED;
-        entry.both.polarity = IOAPIC_ACTIVE_HIGH;
-
-        if ((irq_over = acpi_get_irq_override(pin))) {
-            gsi = override_irq(irq_over, &entry);
+    for (int apic = 0; apic < apic_get_num_ioapics(); apic++) {
+        const IoApicData *controller = apic_get_ioapic(apic);
+        if (ioapic_vtd_remap && ioapic_version(apic) < 0x20)
+            panic("VT-d: I/O APIC %d has no directed EOI register", apic);
+        for (unsigned int pin = 0; pin < controller->ngsis; pin++) {
+            uint8_t reg = APIC_IO_REDIR_LOW(pin);
+            ioapic_write(apic, reg, ioapic_read(apic, reg) | (1u << 16));
         }
-        entry.both.vector = IOAPIC_INT_BASE + gsi;
-        ioapic_write_entry(apic, pin, entry.both);
-
-        irqinfo[pin].vector = entry.both.vector;
-        irqinfo[pin].trigger = entry.both.trigger;
-
-        /* Set initial state to masked */
-        mask_irq(pin);
-
-        /* Timer workaround for x86 */
-        if (pin == 0) {
-            /* Save timer info */
-            timer_gsi = gsi;
-        } else {
-            /* Remap timer irq */
-            if (gsi == timer_gsi) {
-                timer_pin = pin;
-                /* Remap GSI base to timer pin so ivect[0] is the timer */
-                entry.both.vector = IOAPIC_INT_BASE;
-                ioapic_write_entry(apic, timer_pin, entry.both);
-                /* Mask the duplicate pin 0 as we will be using timer_pin */
-                mask_irq(0);
-            }
-        }
+        printf("IOAPIC %d version %#x, GSI %u-%u\n", apic, ioapic_version(apic),
+               controller->gsi_base, controller->gsi_base + controller->ngsis - 1);
     }
 
-    /* 14,15 and PCI IRQs PIRQ A-H */
-    for (pin = 14; pin < ngsis; pin++) {
-        gsi = pin;
+    for (unsigned int pass = 0; pass < 2; pass++) {
+        for (unsigned int irq = 0; irq < NINTR; irq++) {
+            IrqOverrideData *override = acpi_get_irq_override(irq);
+            if ((override != NULL) != (pass == 0))
+                continue;
 
-        /* ACPI interrupts default to level-triggered active-low */
-        entry.both.trigger = IOAPIC_LEVEL_TRIGGERED;
-        entry.both.polarity = IOAPIC_ACTIVE_LOW;
-
-        if ((irq_over = acpi_get_irq_override(pin))) {
-            gsi = override_irq(irq_over, &entry);
-        }
-        entry.both.vector = IOAPIC_INT_BASE + gsi;
-        ioapic_write_entry(apic, pin, entry.both);
-
-        irqinfo[pin].vector = entry.both.vector;
-        irqinfo[pin].trigger = entry.both.trigger;
-
-        /* Set initial state to masked */
-        mask_irq(pin);
-    }
-
-    printf("IOAPIC 0 configured with GSI 0-%d\n", ngsis - 1);
-
-    /* Second IOAPIC */
-    if (apic_get_num_ioapics() > 1) {
-        apic = 1;
-        ngsis2 = ioapic_gsis(apic);
-
-        for (pin = 0; pin < ngsis2; pin++) {
-            gsi = pin + ngsis;
-
-            /* Defaults */
-            entry.both.trigger = IOAPIC_LEVEL_TRIGGERED;
-            entry.both.polarity = IOAPIC_ACTIVE_LOW;
-
-            if ((irq_over = acpi_get_irq_override(pin + ngsis))) {
-                gsi = override_irq(irq_over, &entry);
+            entry.both.trigger = irq < 16 ? IOAPIC_EDGE_TRIGGERED : IOAPIC_LEVEL_TRIGGERED;
+            entry.both.polarity = irq < 16 ? IOAPIC_ACTIVE_HIGH : IOAPIC_ACTIVE_LOW;
+            uint32_t gsi = override ? override_irq(override, &entry) : irq;
+            if (!override) {
+                boolean_t claimed = FALSE;
+                for (unsigned int source = 0; source < 16; source++) {
+                    const IrqOverrideData *other = acpi_get_irq_override(source);
+                    if (other && irq_routes[source].valid && other->gsi == gsi)
+                        claimed = TRUE;
+                }
+                if (claimed)
+                    continue;
             }
-            entry.both.vector = IOAPIC_INT_BASE + gsi;
+
+            unsigned int pin;
+            int apic = apic_find_ioapic(gsi, &pin);
+            if (apic < 0)
+                continue;
+
+            entry.both.vector = IOAPIC_INT_BASE + irq;
+            if (ioapic_vtd_remap) {
+                entry.hi = IOAPIC_REMAP_FORMAT | (irq << IOAPIC_REMAP_INDEX_SHIFT);
+                vtd_irq_add(irq, apic, entry.both.vector, entry.both.trigger, destination);
+            }
             ioapic_write_entry(apic, pin, entry.both);
-
-            irqinfo[pin + ngsis].vector = entry.both.vector;
-            irqinfo[pin + ngsis].trigger = entry.both.trigger;
-
-            /* Set initial state to masked */
-            mask_irq(pin + ngsis);
+            irq_routes[irq].controller = apic;
+            irq_routes[irq].pin = pin;
+            irq_routes[irq].valid = TRUE;
+            irqinfo[irq].vector = entry.both.vector;
+            irqinfo[irq].trigger = entry.both.trigger;
         }
-
-        printf("IOAPIC 1 configured with GSI %d-%d\n", ngsis, ngsis + ngsis2 - 1);
     }
+    if (!bsp_uses_local_timer && !irq_routes[0].valid)
+        panic("IOAPIC: missing PIT route for IRQ 0");
+    if (ioapic_vtd_remap)
+        vtd_irq_enable();
 
     /* Start the IO APIC receiving interrupts */
     lapic_setup();

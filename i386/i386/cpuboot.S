@@ -162,16 +162,7 @@ apboot32:
 	movw	%ax, %ss
 
 	/* Get CPU number into ebp */
-	movl	$1, %eax
-	cpuid
-	shrl	$24, %ebx
-	andb	%cs:apic_id_mask, %bl
-	movl	%cs:CX(cpu_id_lut, %ebx), %ebp
-
-	testl	%ebp, %ebp
-	js	apboot_park
-	cmpl	$NCPUS, %ebp
-	jae	apboot_park
+	apboot_cpu_number
 
 	/* Copy first gdt descriptor and gdt to cpu-th area */
 	movl	$(GDT_DESCR_M32 + GDT_TABLE_M32), %ecx
@@ -221,16 +212,6 @@ apboot32:
 	/* Load null Interrupt descriptor table */
 	movl	$apboot_idt_ptr, %ebx
 	lidt	(%ebx)
-
-	/* Enable local apic in xAPIC mode */
-	xorl	%eax, %eax
-	xorl	%edx, %edx
-	movl	$APIC_MSR, %ecx
-	rdmsr
-	orl	$APIC_MSR_ENABLE, %eax
-	andl	$(~(APIC_MSR_BSP | APIC_MSR_X2APIC)), %eax
-	movl	$APIC_MSR, %ecx
-	wrmsr
 
 	/* Load int_stack_top[cpu] -> esp */
 	CPU_NUMBER(%edx)

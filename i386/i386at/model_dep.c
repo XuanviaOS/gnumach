@@ -178,7 +178,7 @@ void machine_init(void)
 #endif
 	init_irqs();
 #if defined(APIC)
-	ioapic_configure();
+	ioapic_configure(apic_get_current_cpu());
 #endif
 	clkstart();
 
@@ -186,6 +186,10 @@ void machine_init(void)
 	 * Initialize the console.
 	 */
 	cninit();
+
+#if defined(APIC)
+	printf("APIC: %s mode\n", lapic_x2_mode ? "x2APIC" : "xAPIC");
+#endif
 
 #ifdef LINUX_DEV
 	/*
@@ -709,9 +713,15 @@ i386at_init(const struct multiboot2_raw_info *mb2_info)
 	biosmem_xen_bootstrap();
 	kernel_cmdline = (char*) boot_info.cmd_line;
 #else /* MACH_XEN */
-	extern char _start[], _end[];
-
-	biosmem_register_boot_data(_kvtophys(&_start), _kvtophys(&_end), FALSE);
+	extern char _end[];
+#ifdef __x86_64__
+	extern char boot_start[];
+	phys_addr_t kernel_start = (phys_addr_t)boot_start;
+#else
+	extern char _start[];
+	phys_addr_t kernel_start = _kvtophys(&_start);
+#endif
+	biosmem_register_boot_data(kernel_start, _kvtophys(&_end), FALSE);
 
 	if (mb2_info == NULL)
 	  {
@@ -926,9 +936,8 @@ void
 startrtclock(void)
 {
 #ifdef APIC
-	unmask_irq(timer_pin);
 	calibrate_lapic_timer();
-	if (cpu_number() != 0) {
+	if (cpu_number() != 0 || ioapic_bsp_uses_local_timer()) {
 		lapic_enable_timer();
 	}
 #else

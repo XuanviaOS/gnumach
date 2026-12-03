@@ -49,7 +49,7 @@
 #include <i386/apic.h>
 static inline int cpu_number_slow(void)
 {
-	return cpu_id_lut[apic_get_current_cpu()];
+	return apic_get_cpu_kernel_id(apic_get_current_cpu());
 }
 #endif
 

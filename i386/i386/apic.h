@@ -25,7 +25,10 @@
 
 #ifndef __ASSEMBLER__
 
+#include <i386at/idt.h>
+#include <mach/boolean.h>
 #include <stdint.h>
+#include <stddef.h>
 
 typedef struct ApicReg {
         uint32_t r;	/* the actual register */
@@ -49,7 +52,8 @@ struct ioapic_route_entry {
             trigger     : 1, /* 0=edge 1=level */
             mask        : 1, /* 0=enabled 1=disabled */
             reserved1   : 15;
-    uint32_t reserved2   : 24,
+    uint32_t reserved2   : 17,
+            virt_dest   : 7,
             dest        : 8;
 } __attribute__ ((packed));
 
@@ -205,16 +209,16 @@ typedef struct ApicLocalUnit {
 
 typedef struct IoApicData {
         uint8_t  apic_id;
-        uint8_t  ngsis;
+        uint16_t ngsis;
         uint32_t addr;
         uint32_t gsi_base;
         ApicIoUnit *ioapic;
 } IoApicData;
 
-#define APIC_IRQ_OVERRIDE_POLARITY_MASK 1
-#define APIC_IRQ_OVERRIDE_ACTIVE_LOW 2
-#define APIC_IRQ_OVERRIDE_TRIGGER_MASK 4
-#define APIC_IRQ_OVERRIDE_LEVEL_TRIGGERED 8
+#define APIC_IRQ_OVERRIDE_POLARITY_MASK 0x3
+#define APIC_IRQ_OVERRIDE_ACTIVE_LOW 0x3
+#define APIC_IRQ_OVERRIDE_TRIGGER_MASK 0xc
+#define APIC_IRQ_OVERRIDE_LEVEL_TRIGGERED 0xc
 
 typedef struct IrqOverrideData {
         uint8_t  bus;
@@ -227,11 +231,8 @@ typedef struct IrqOverrideData {
 #define MAX_IRQ_OVERRIDE 24
 
 typedef struct ApicInfo {
-        uint8_t   ncpus;
         uint8_t   nioapics;
         int       nirqoverride;
-        uint16_t  capacity;
-        uint16_t* cpu_lapic_list;
         struct    IoApicData ioapic_list[MAX_IOAPICS];
         struct    IrqOverrideData irq_override_list[MAX_IRQ_OVERRIDE];
 } ApicInfo;
@@ -241,44 +242,47 @@ struct irqinfo {
     uint8_t vector;
 };
 
-int apic_data_init(void);
-int apic_add_cpu(uint16_t apic_id);
+int apic_add_cpu(uint32_t apic_id);
 void apic_lapic_init(ApicLocalUnit* lapic_ptr);
 void apic_add_ioapic(struct IoApicData);
 void apic_add_irq_override(struct IrqOverrideData irq_over);
 void apic_send_ipi(unsigned dest_shorthand, unsigned deliv_mode, unsigned dest_mode, unsigned level, unsigned trig_mode, unsigned vector, unsigned dest_id);
 IrqOverrideData *acpi_get_irq_override(uint8_t gsi);
-int apic_get_cpu_apic_id(int kernel_id);
-int apic_get_cpu_kernel_id(uint16_t apic_id);
+uint32_t apic_get_cpu_apic_id(int kernel_id);
+int apic_get_cpu_kernel_id(uint32_t apic_id);
 volatile ApicLocalUnit* apic_get_lapic(void);
 struct IoApicData *apic_get_ioapic(int kernel_id);
+int apic_find_ioapic(uint32_t gsi, unsigned int *pin);
 uint8_t apic_get_numcpus(void);
 uint8_t apic_get_num_ioapics(void);
-int apic_get_current_cpu(void);
+uint32_t apic_get_current_cpu(void);
 void apic_print_info(void);
-int apic_refit_cpulist(void);
-void apic_generate_cpu_id_lut(void);
-int apic_get_total_gsis(void);
 void picdisable(void);
 void lapic_eoi(void);
 void ioapic_irq_eoi(int pin);
 void fix_apic_id_mask(void);
+void lapic_init_mode(void);
+int lapic_ipi_pending(void);
+uint32_t lapic_read_register(unsigned int offset);
+void lapic_write_register(unsigned int offset, uint32_t value);
+#define lapic_read(reg) lapic_read_register(offsetof(ApicLocalUnit, reg))
+#define lapic_write(reg, value) lapic_write_register(offsetof(ApicLocalUnit, reg), (value))
 void lapic_setup(void);
 void lapic_disable(void);
 void lapic_enable(void);
 void lapic_enable_timer(void);
 void calibrate_lapic_timer(void);
 void ioapic_toggle(int pin, int mask);
-void ioapic_configure(void);
+void ioapic_route_user_irq(unsigned int irq);
+boolean_t ioapic_bsp_uses_local_timer(void);
+void ioapic_configure(uint32_t bsp_apic_id);
 
 void hpet_init(void);
 void hpet_udelay(uint32_t us);
 void hpet_mdelay(uint32_t ms);
 
-extern int timer_pin;
 extern void intnull(int unit);
-extern volatile ApicLocalUnit* lapic;
-extern int cpu_id_lut[];
+extern int lapic_x2_mode;
 extern uint32_t *hpet_addr;
 extern uint8_t apic_id_mask;
 extern struct irqinfo irqinfo[];
@@ -314,7 +318,7 @@ extern struct irqinfo irqinfo[];
 #define LAPIC_TIMER_DIVIDE_16          3
 #define LAPIC_TIMER_BASEDIV            0x100000
 
-#define NINTR                          64 /* Max 32 GSIs on each of two IOAPICs */
+#define NINTR                          IOAPIC_NIRQS
 #define IOAPIC_FIXED                   0
 #define IOAPIC_PHYSICAL                0
 #define IOAPIC_LOGICAL                 1
@@ -331,12 +335,46 @@ extern struct irqinfo irqinfo[];
 #define APIC_MSR_BSP                   0x100 /* Processor is a BSP */
 #define APIC_MSR_X2APIC                0x400 /* LAPIC is in x2APIC mode */
 #define APIC_MSR_ENABLE                0x800 /* LAPIC is enabled */
+#define APIC_X2_MSR_BASE               0x800
+#define APIC_X2_MSR_ID                 0x802
+#define APIC_X2_MSR_ICR                0x830
 
-/* Since Logical Destination Register only has 8 bits of mask,
- * we can only address 8 unique groups of cpus for IPIs.  */
-#define APIC_LOGICAL_CPU_GROUPS        8
-#define APIC_LOGICAL_ID(cpu)           (1u << ((cpu) % APIC_LOGICAL_CPU_GROUPS))
-
+#ifdef __ASSEMBLER__
+.macro apboot_cpu_number
+	movl	$APIC_MSR, %ecx
+	rdmsr
+	orl	$APIC_MSR_ENABLE, %eax
+	cmpl	$0, %cs:lapic_x2_mode
+	je	1f
+	orl	$APIC_MSR_X2APIC, %eax
+	wrmsr
+	movl	$APIC_X2_MSR_ID, %ecx
+	rdmsr
+	movl	%eax, %ebx
+	jmp	2f
+1:
+	wrmsr
+	movl	$1, %eax
+	cpuid
+	shrl	$24, %ebx
+	andb	%cs:apic_id_mask, %bl
+2:
+	xorl	%ebp, %ebp
+3:
+	cmpl	%cs:cpu_apic_count, %ebp
+	jae	apboot_park
+#ifdef __x86_64__
+	movq	$cpu_apic_ids, %rdi
+	cmpl	%cs:(%rdi, %rbp, 4), %ebx
+#else
+	cmpl	%cs:cpu_apic_ids(,%ebp,4), %ebx
+#endif
+	je	4f
+	incl	%ebp
+	jmp	3b
+4:
+.endm
+#endif
 
 /* Set or clear a bit in a 255-bit APIC mask register.
    These registers are spread through eight 32-bit registers.  */

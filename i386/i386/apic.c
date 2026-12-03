@@ -20,11 +20,11 @@
 
 #include <i386/apic.h>
 #include <i386/cpu.h>
+#include <i386/msr.h>
 #include <i386at/idt.h>
 #include <string.h>
 #include <vm/vm_kern.h>
 #include <kern/printf.h>
-#include <kern/kalloc.h>
 
 /*
  * Period of HPET timer in nanoseconds
@@ -37,12 +37,10 @@ uint32_t hpet_period_nsec;
  * It causes the apic_id to be faked as 0, which is the master processor.
  */
 static ApicLocalUnit dummy_lapic = {0};
-volatile ApicLocalUnit* lapic = &dummy_lapic;
-
-/* This lookup table of [apic_id] -> kernel_id is initially populated with zeroes
- * so every lookup results in master processor until real kernel ids are populated.
- */
-int cpu_id_lut[UINT8_MAX + 1] = {0};
+static volatile ApicLocalUnit* lapic = &dummy_lapic;
+uint32_t cpu_apic_ids[NCPUS];
+unsigned int cpu_apic_count;
+int lapic_x2_mode;
 
 ApicInfo apic_data;
 
@@ -52,37 +50,6 @@ ApicInfo apic_data;
  * reading the APIC id.  Increases to 8 bits if no workaround is required.
 */
 uint8_t apic_id_mask = 0xf;
-
-/*
- * apic_data_init: initialize the apic_data structures to preliminary values.
- * Reserve memory to the lapic list dynamic vector.
- * Returns 0 if success, -1 if error.
- */
-int
-apic_data_init(void)
-{
-    int i;
-
-    apic_data.cpu_lapic_list = NULL;
-    apic_data.ncpus = 0;
-    apic_data.nioapics = 0;
-    apic_data.nirqoverride = 0;
-    apic_data.capacity = 0;
-
-    /* Reserve the vector memory for the maximum number of processors. */
-    apic_data.cpu_lapic_list = (uint16_t*) kalloc(NCPUS*sizeof(uint16_t));
-
-    /* If the memory reserve fails, return -1 to advice about the error. */
-    if (apic_data.cpu_lapic_list == NULL)
-        return -1;
-
-    apic_data.capacity = NCPUS;
-
-    for (i = 0; i <= UINT8_MAX; i++)
-        cpu_id_lut[i] = -1;
-
-    return 0;
-}
 
 /*
  * apic_lapic_init: initialize lapic pointer to the memory common address.
@@ -100,13 +67,16 @@ apic_lapic_init(ApicLocalUnit* lapic_ptr)
  * Returns 0 if accepted, -1 if the list is full.
  */
 int
-apic_add_cpu(uint16_t apic_id)
+apic_add_cpu(uint32_t apic_id)
 {
-    if (apic_data.ncpus >= apic_data.capacity)
+    for (unsigned int cpu = 0; cpu < cpu_apic_count; cpu++)
+        if (cpu_apic_ids[cpu] == apic_id)
+            return 0;
+
+    if (cpu_apic_count == NCPUS)
         return -1;
 
-    apic_data.cpu_lapic_list[apic_data.ncpus] = apic_id;
-    apic_data.ncpus++;
+    cpu_apic_ids[cpu_apic_count++] = apic_id;
 
     return 0;
 }
@@ -118,6 +88,20 @@ apic_add_cpu(uint16_t apic_id)
 void
 apic_add_ioapic(IoApicData ioapic)
 {
+    if (ioapic.ngsis > 120 || ioapic.gsi_base > UINT32_MAX - (ioapic.ngsis - 1)
+        || apic_data.nioapics == MAX_IOAPICS) {
+        printf("APIC: ignoring invalid or excess IOAPIC %u\n", ioapic.apic_id);
+        return;
+    }
+    for (unsigned int index = 0; index < apic_data.nioapics; index++) {
+        const IoApicData *other = &apic_data.ioapic_list[index];
+        if (ioapic.addr == other->addr
+            || (ioapic.gsi_base <= other->gsi_base + other->ngsis - 1
+                && other->gsi_base <= ioapic.gsi_base + ioapic.ngsis - 1)) {
+            printf("APIC: ignoring overlapping IOAPIC %u\n", ioapic.apic_id);
+            return;
+        }
+    }
     apic_data.ioapic_list[apic_data.nioapics] = ioapic;
     apic_data.nioapics++;
 }
@@ -129,6 +113,15 @@ apic_add_ioapic(IoApicData ioapic)
 void
 apic_add_irq_override(IrqOverrideData irq_over)
 {
+    if (irq_over.bus != 0 || irq_over.irq >= 16
+        || (irq_over.flags & APIC_IRQ_OVERRIDE_POLARITY_MASK) == 2
+        || (irq_over.flags & APIC_IRQ_OVERRIDE_TRIGGER_MASK) == 8
+        || apic_data.nirqoverride == MAX_IRQ_OVERRIDE)
+        return;
+    for (int index = 0; index < apic_data.nirqoverride; index++)
+        if (apic_data.irq_override_list[index].irq == irq_over.irq
+            || apic_data.irq_override_list[index].gsi == irq_over.gsi)
+            return;
     apic_data.irq_override_list[apic_data.nirqoverride] = irq_over;
     apic_data.nirqoverride++;
 }
@@ -150,13 +143,13 @@ acpi_get_irq_override(uint8_t pin)
  * apic_get_cpu_apic_id: returns the apic_id of a cpu.
  * Receives as input the kernel ID of a CPU.
  */
-int
+uint32_t
 apic_get_cpu_apic_id(int kernel_id)
 {
-    if (kernel_id < 0 || kernel_id >= apic_data.capacity)
-        return -1;
+    if ((unsigned int)kernel_id >= cpu_apic_count)
+        return UINT32_MAX;
 
-    return apic_data.cpu_lapic_list[kernel_id];
+    return cpu_apic_ids[kernel_id];
 }
 
 
@@ -165,9 +158,14 @@ apic_get_cpu_apic_id(int kernel_id)
  * Receives as input the APIC ID of a CPU.
  */
 int
-apic_get_cpu_kernel_id(uint16_t apic_id)
+apic_get_cpu_kernel_id(uint32_t apic_id)
 {
-    return cpu_id_lut[apic_id];
+    if (cpu_apic_count == 0)
+        return 0;
+    for (unsigned int cpu = 0; cpu < cpu_apic_count; cpu++)
+        if (cpu_apic_ids[cpu] == apic_id)
+            return cpu;
+    return -1;
 }
 
 /* apic_get_lapic: returns a reference to the common memory address for Local APIC. */
@@ -185,7 +183,7 @@ apic_get_lapic(void)
 struct IoApicData *
 apic_get_ioapic(int kernel_id)
 {
-    if (kernel_id < MAX_IOAPICS)
+    if ((unsigned int)kernel_id < apic_data.nioapics)
         return &apic_data.ioapic_list[kernel_id];
     return NULL;
 }
@@ -194,7 +192,7 @@ apic_get_ioapic(int kernel_id)
 uint8_t
 apic_get_numcpus(void)
 {
-    return apic_data.ncpus;
+    return cpu_apic_count;
 }
 
 /* apic_get_num_ioapics: returns the current number of ioapics. */
@@ -204,25 +202,28 @@ apic_get_num_ioapics(void)
     return apic_data.nioapics;
 }
 
-/* apic_get_total_gsis: returns the total number of GSIs in the system. */
 int
-apic_get_total_gsis(void)
+apic_find_ioapic(uint32_t gsi, unsigned int *pin)
 {
-    int id;
-    int gsis = 0;
-
-    for (id = 0; id < apic_get_num_ioapics(); id++)
-        gsis += apic_get_ioapic(id)->ngsis;
-
-    return gsis;
+    for (unsigned int index = 0; index < apic_data.nioapics; index++) {
+        const IoApicData *controller = &apic_data.ioapic_list[index];
+        if (gsi >= controller->gsi_base && gsi - controller->gsi_base < controller->ngsis) {
+            *pin = gsi - controller->gsi_base;
+            return index;
+        }
+    }
+    return -1;
 }
 
 /*
  * apic_get_current_cpu: returns the apic_id of current cpu.
  */
-int
+uint32_t
 apic_get_current_cpu(void)
 {
+    if (lapic_x2_mode)
+        return rdmsr(APIC_X2_MSR_ID);
+
     unsigned int eax, ebx, ecx, edx;
     eax = 1;
     ecx = 0;
@@ -231,51 +232,34 @@ apic_get_current_cpu(void)
 }
 
 
-/*
- * apic_refit_cpulist: adjust the size of cpu_lapic array to fit the real number of cpus
- * instead the maximum number.
- *
- * Returns 0 if success, -1 if error.
- */
-int apic_refit_cpulist(void)
+void
+lapic_init_mode(void)
 {
-    uint16_t* old_list = apic_data.cpu_lapic_list;
-    uint16_t* new_list = NULL;
-    uint16_t old_capacity = apic_data.capacity;
-
-    if (old_list == NULL || apic_data.ncpus == 0
-        || apic_data.ncpus > old_capacity)
-        return -1;
-
-    new_list = (uint16_t*) kalloc(apic_data.ncpus*sizeof(uint16_t));
-
-    if (new_list == NULL)
-        return -1;
-
-    for (int i = 0; i < apic_data.ncpus; i++)
-        new_list[i] = old_list[i];
-
-    apic_data.cpu_lapic_list = new_list;
-    apic_data.capacity = apic_data.ncpus;
-    kfree((vm_offset_t) old_list, old_capacity*sizeof(uint16_t));
-
-    return 0;
+    unsigned int eax = 1, ebx, ecx = 0, edx;
+    uint64_t base = rdmsr(APIC_MSR);
+    cpuid(eax, ebx, ecx, edx);
+    if ((ecx & (1u << 21)) || (base & APIC_MSR_X2APIC)) {
+        if (!(base & APIC_MSR_X2APIC))
+            wrmsr(APIC_MSR, base | APIC_MSR_ENABLE | APIC_MSR_X2APIC);
+        lapic_x2_mode = 1;
+    }
 }
 
-/*
- * apic_generate_cpu_id_lut: Generate lookup table of cpu kernel ids from apic ids
- */
-void apic_generate_cpu_id_lut(void)
+uint32_t
+lapic_read_register(unsigned int offset)
 {
-    int i, apic_id;
+    if (lapic_x2_mode)
+        return rdmsr(APIC_X2_MSR_BASE + (offset >> 4));
+    return *(volatile uint32_t *)((volatile char *)lapic + offset);
+}
 
-    for (i = 0; i < apic_data.ncpus; i++) {
-        apic_id = apic_get_cpu_apic_id(i);
-        if (apic_id >= 0)
-            cpu_id_lut[apic_id] = i;
-        else
-            printf("apic_get_cpu_apic_id(%d) failed...\n", i);
-    }
+void
+lapic_write_register(unsigned int offset, uint32_t value)
+{
+    if (lapic_x2_mode)
+        wrmsr(APIC_X2_MSR_BASE + (offset >> 4), value);
+    else
+        *(volatile uint32_t *)((volatile char *)lapic + offset) = value;
 }
 
 /*
@@ -290,7 +274,7 @@ void apic_print_info(void)
     ncpus = apic_get_numcpus();
     nioapics = apic_get_num_ioapics();
 
-    uint16_t lapic_id;
+    uint32_t lapic_id;
     uint16_t ioapic_id;
 
     IoApicData *ioapic;
@@ -298,7 +282,10 @@ void apic_print_info(void)
     printf("CPUS:\n");
     for (i = 0; i < ncpus; i++) {
         lapic_id = apic_get_cpu_apic_id(i);
-        printf(" CPU %d - APIC ID %x - addr=0x%p\n", i, lapic_id, apic_get_lapic());
+        if (lapic_x2_mode)
+            printf(" CPU %d - APIC ID %x - x2APIC MSR\n", i, lapic_id);
+        else
+            printf(" CPU %d - APIC ID %x - addr=0x%p\n", i, lapic_id, apic_get_lapic());
     }
 
     printf("IOAPICS:\n");
@@ -318,9 +305,8 @@ void apic_send_ipi(unsigned dest_shorthand, unsigned deliv_mode, unsigned dest_m
     IcrLReg icrl_values;
     IcrHReg icrh_values;
 
-    /* Keep previous values and only overwrite known fields */
-    icrl_values.r = lapic->icr_low.r;
-    icrh_values.r = lapic->icr_high.r;
+    icrl_values.r = 0;
+    icrh_values.r = 0;
 
     icrl_values.destination_shorthand = dest_shorthand;
     icrl_values.delivery_mode = deliv_mode;
@@ -330,25 +316,39 @@ void apic_send_ipi(unsigned dest_shorthand, unsigned deliv_mode, unsigned dest_m
     icrl_values.vector = vector;
     icrh_values.destination_field = dest_id;
 
-    lapic->icr_high.r = icrh_values.r;
-    lapic->icr_low.r = icrl_values.r;
+    if (lapic_x2_mode) {
+        asm volatile("mfence; lfence" ::: "memory");
+        wrmsr(APIC_X2_MSR_ICR, ((uint64_t)dest_id << 32) | icrl_values.r);
+    } else {
+        lapic->icr_high.r = icrh_values.r;
+        lapic->icr_low.r = icrl_values.r;
+    }
+}
+
+int
+lapic_ipi_pending(void)
+{
+    return !lapic_x2_mode && lapic->icr_low.delivery_status == SEND_PENDING;
 }
 
 void
 lapic_enable(void)
 {
-    lapic->spurious_vector.r |= LAPIC_ENABLE;
+    lapic_write(spurious_vector, lapic_read(spurious_vector) | LAPIC_ENABLE);
 }
 
 void
 lapic_disable(void)
 {
-    lapic->spurious_vector.r &= ~LAPIC_ENABLE;
+    lapic_write(spurious_vector, lapic_read(spurious_vector) & ~LAPIC_ENABLE);
 }
 
 void
 fix_apic_id_mask(void)
 {
+    if (lapic_x2_mode)
+        return;
+
     if (lapic->version.r & APIC_VERSION_HAS_EXT_APIC_SPACE) {
         /* Extended registers beyond 0x3f0 are present */
         if (lapic->extended_feature.r & APIC_EXT_FEATURE_HAS_8BITID) {
@@ -369,39 +369,26 @@ void
 lapic_setup(void)
 {
     unsigned long flags;
-    volatile uint32_t dummy;
     int cpu = cpu_number_slow();
 
     cpu_intr_save(&flags);
 
-    /* Flat model */
-    dummy = lapic->dest_format.r;
-    lapic->dest_format.r = 0xffffffff;
-
-    /* Every 8th cpu is in the same logical group */
-    dummy = lapic->logical_dest.r;
-    lapic->logical_dest.r = APIC_LOGICAL_ID(cpu) << 24;
-
-    dummy = lapic->lvt_lint0.r;
-    lapic->lvt_lint0.r = dummy | LAPIC_DISABLE;
-    dummy = lapic->lvt_lint1.r;
-    lapic->lvt_lint1.r = dummy | LAPIC_DISABLE;
-    dummy = lapic->lvt_performance_monitor.r;
-    lapic->lvt_performance_monitor.r = dummy | LAPIC_DISABLE;
+    lapic_write(lvt_lint0, lapic_read(lvt_lint0) | LAPIC_DISABLE);
+    lapic_write(lvt_lint1, lapic_read(lvt_lint1) | LAPIC_DISABLE);
+    if (((lapic_read(version) >> 16) & 0xff) >= 4)
+        lapic_write(lvt_performance_monitor, lapic_read(lvt_performance_monitor) | LAPIC_DISABLE);
     if (cpu > 0)
       {
-        dummy = lapic->lvt_timer.r;
-        lapic->lvt_timer.r = dummy | LAPIC_DISABLE;
+        lapic_write(lvt_timer, lapic_read(lvt_timer) | LAPIC_DISABLE);
       }
-    dummy = lapic->task_pri.r;
-    lapic->task_pri.r = 0;
+    lapic_write(task_pri, 0);
 
     /* Enable LAPIC to send or recieve IPI/SIPIs */
-    dummy = lapic->spurious_vector.r;
-    lapic->spurious_vector.r = IOAPIC_SPURIOUS_BASE
-			     | LAPIC_ENABLE_DIRECTED_EOI;
+    lapic_write(spurious_vector, IOAPIC_SPURIOUS_BASE
+                | ((lapic_read(version) & APIC_VERSION_HAS_DIRECTED_EOI)
+                   ? LAPIC_ENABLE_DIRECTED_EOI : 0));
 
-    lapic->error_status.r = 0;
+    lapic_write(error_status, 0);
 
     cpu_intr_restore(flags);
 }
@@ -409,7 +396,7 @@ lapic_setup(void)
 void
 lapic_eoi(void)
 {
-    lapic->eoi.r = 0;
+    lapic_write(eoi, 0);
 }
 
 #define HPET32(x) *((volatile uint32_t *)((uint8_t *)hpet_addr + x))

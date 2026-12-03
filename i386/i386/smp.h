@@ -24,8 +24,8 @@
 #include <mach/machine/vm_types.h>
 
 int smp_init(void);
-void smp_remote_ast(unsigned logical_id);
-void smp_pmap_update(unsigned logical_id);
+void smp_remote_ast(unsigned cpu);
+void smp_pmap_update(unsigned cpu);
 int smp_startup_cpus(unsigned bsp_apic_id, phys_addr_t start_eip);
 
 #define cpu_pause() asm volatile ("pause" : : : "memory")

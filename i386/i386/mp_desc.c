@@ -41,6 +41,7 @@
 #include <i386/locore.h>
 #include <i386/fpu.h>
 #include <i386/gdt.h>
+#include <i386/pit.h>
 #include <i386at/idt.h>
 #include <i386at/int_init.h>
 #include <i386/cpu.h>
@@ -209,7 +210,7 @@ cpu_control(int cpu, const int *info, unsigned int count)
 void
 interrupt_processor(int cpu)
 {
-	smp_pmap_update(APIC_LOGICAL_ID(cpu));
+	smp_pmap_update(cpu);
 }
 
 static void
@@ -331,16 +332,19 @@ start_other_cpus(void)
 	for (cpu = 1; cpu < ncpus; cpu++) {
 		printf("Waiting for AP %d\n", cpu);
 
-		do {
-			cpu_pause();
-		} while (machine_slot[cpu].running == FALSE);
+		unsigned int remaining = 5000;
+		while (!__atomic_load_n(&machine_slot[cpu].running, __ATOMIC_ACQUIRE)) {
+			if (remaining-- == 0)
+				panic("SMP: AP %u (APIC ID %#x) failed to come online",
+				      cpu, apic_get_cpu_apic_id(cpu));
+			pit_mdelay(1);
+		}
 	}
 	printf("BSP: Completed SMP init\n");
 
 	pmap_remove_temporary_mapping();
 
-	/* Flush TLB on all cpu groups */
-	ncpus = (ncpus < APIC_LOGICAL_CPU_GROUPS) ? ncpus : APIC_LOGICAL_CPU_GROUPS;
+	/* Flush TLB on all CPUs */
 	for (cpu = 1; cpu < ncpus; cpu++) {
 		interrupt_processor(cpu);
 	}

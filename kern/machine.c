@@ -96,7 +96,6 @@ void cpu_up(int cpu)
 	init_ast_check(processor);
 #endif	/* NCPUS > 1 */
 	ms = &machine_slot[cpu];
-	ms->running = TRUE;
 	machine_info.avail_cpus++;
 #if	MACH_HOST
 	if (cpu != master_cpu && !smp_default_pset)
@@ -105,6 +104,7 @@ void cpu_up(int cpu)
 #endif
 		pset_add_processor(&default_pset, processor);
 	processor->state = PROCESSOR_RUNNING;
+	__atomic_store_n(&ms->running, TRUE, __ATOMIC_RELEASE);
 	processor_unlock(processor);
 	splx(s);
 #if	MACH_HOST

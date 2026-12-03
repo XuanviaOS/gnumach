@@ -209,17 +209,7 @@ switch64:
 	/* Long mode! */
 
 	/* Get CPU number into rbp */
-	movq	$1, %rax
-	cpuid
-	shrl	$24, %ebx
-	andb	%cs:apic_id_mask, %bl
-	movq	$cpu_id_lut, %rdi
-	movl	%cs:(%rdi, %rbx, 4), %ebp
-
-	testl	%ebp, %ebp
-	js	apboot_park
-	cmpl	$NCPUS, %ebp
-	jae	apboot_park
+	apboot_cpu_number
 
 	/* set up mini stack to do far return */
 	movq	$EXT(int_stack_top), %rdi
@@ -241,19 +231,6 @@ start64:
 	movw	%ax, %es
 	movw	%ax, %ss
 
-	/* Get CPU number into rbp */
-	movl	$1, %eax
-	cpuid
-	shrl	$24, %ebx
-	andb	%cs:apic_id_mask, %bl
-	movq	$cpu_id_lut, %rdi
-	movl	%cs:(%rdi, %rbx, 4), %ebp
-
-	testl	%ebp, %ebp
-	js	apboot_park
-	cmpl	$NCPUS, %ebp
-	jae	apboot_park
-
 	/* Access per_cpu area */
 	movq	%rbp, %rax
 	movq	$PC_SIZE,%rbx
@@ -273,16 +250,6 @@ start64:
 	xorl	%eax, %eax
 	xorl	%edx, %edx
 	movl	$MSR_REG_KGSBASE, %ecx
-	wrmsr
-
-	/* Enable local apic in xAPIC mode */
-	xorl	%eax, %eax
-	xorl	%edx, %edx
-	movl	$APIC_MSR, %ecx
-	rdmsr
-	orl	$APIC_MSR_ENABLE, %eax
-	andl	$(~(APIC_MSR_BSP | APIC_MSR_X2APIC)), %eax
-	movl	$APIC_MSR, %ecx
 	wrmsr
 
 	/* Load int_stack_top[cpu] -> esp */

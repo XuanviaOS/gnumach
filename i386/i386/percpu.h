@@ -70,7 +70,7 @@ MACRO_END
 
 struct percpu {
     struct percpu	*self;
-    int			apic_id;
+    unsigned int	apic_id;
     int			cpu_id;
     struct processor	processor;
     thread_t		active_thread;

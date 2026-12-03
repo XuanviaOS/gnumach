@@ -31,8 +31,9 @@
 /* PIC sits at 0x20-0x2f */
 #define PIC_INT_BASE 0x20
 
-/* IOAPIC sits at 0x30-0x47 */
 #define IOAPIC_INT_BASE 0x30
+#define IOAPIC_INT_END 0xf0
+#define IOAPIC_NIRQS (IOAPIC_INT_END - IOAPIC_INT_BASE)
 
 /* IOAPIC spurious interrupt vector set to 0xff */
 #define IOAPIC_SPURIOUS_BASE 0xff

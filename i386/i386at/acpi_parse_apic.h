@@ -33,6 +33,8 @@ enum ACPI_RETURN {
     ACPI_NO_LAPIC = -7,
     ACPI_APIC_FAILURE = -8,
     ACPI_FIT_FAILURE = -9,
+    ACPI_BAD_LENGTH = -10,
+    ACPI_BAD_ADDRESS = -11,
     ACPI_SUCCESS = 0,
 };
 
@@ -107,6 +109,7 @@ enum ACPI_APIC_ENTRY_TYPE {
     ACPI_APIC_ENTRY_IOAPIC = 1,
     ACPI_APIC_ENTRY_IRQ_OVERRIDE  = 2,
     ACPI_APIC_ENTRY_NONMASK_IRQ = 4,
+    ACPI_APIC_ENTRY_LAPIC_ADDR_OVERRIDE = 5,
     ACPI_APIC_ENTRY_X2APIC = 9
 };
 
@@ -152,6 +155,20 @@ struct acpi_apic_lapic {
 #define ACPI_LAPIC_FLAG_ENABLED	(1 << 0)
 #define ACPI_LAPIC_FLAG_CAPABLE	(1 << 1)
 
+struct acpi_apic_lapic_addr_override {
+    struct acpi_apic_dhdr header;
+    uint16_t reserved;
+    uint64_t address;
+} __attribute__((__packed__));
+
+struct acpi_apic_x2apic {
+    struct acpi_apic_dhdr header;
+    uint16_t reserved;
+    uint32_t apic_id;
+    uint32_t flags;
+    uint32_t processor_uid;
+} __attribute__((__packed__));
+
 /*
  * I/O APIC Structure
  *
@@ -195,11 +212,16 @@ struct acpi_hpet {
     uint8_t	flags;
 } __attribute__((__packed__));
 
+struct acpi_dmar_ioapic {
+    uint64_t registers;
+    uint16_t source_id;
+};
+
 int acpi_apic_init(void);
-void acpi_print_info(phys_addr_t rsdp, void *rsdt, int acpi_rsdt_n);
+int acpi_get_dmar_ioapics(struct acpi_dmar_ioapic *controllers,
+                        unsigned int *address_bits);
 const char *acpi_error_string(int err);
 
-extern unsigned lapic_addr;
 
 struct multiboot2_raw_info;
 void acpi_initialise (const struct multiboot2_raw_info *bi);

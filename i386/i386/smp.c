@@ -28,6 +28,7 @@
 #include <i386at/idt.h>
 #include <i386at/cram.h>
 #include <i386at/acpi_parse_apic.h>
+#include <kern/debug.h>
 #include <kern/printf.h>
 #include <mach/machine.h>
 
@@ -49,48 +50,50 @@ static void smp_data_init(void)
 
 }
 
-static void smp_send_ipi(unsigned logical_id, unsigned vector)
+static void smp_send_ipi(unsigned cpu, unsigned vector)
 {
     unsigned long flags;
+    uint32_t apic_id = apic_get_cpu_apic_id(cpu);
 
     cpu_intr_save(&flags);
 
     do {
         cpu_pause();
-    } while(lapic->icr_low.delivery_status == SEND_PENDING);
+    } while (lapic_ipi_pending());
 
-    apic_send_ipi(NO_SHORTHAND, FIXED, LOGICAL, ASSERT, EDGE, vector, logical_id);
+    apic_send_ipi(NO_SHORTHAND, FIXED, PHYSICAL, ASSERT, EDGE, vector, apic_id);
 
     cpu_intr_restore(flags);
 }
 
-void smp_remote_ast(unsigned logical_id)
+void smp_remote_ast(unsigned cpu)
 {
-    smp_send_ipi(logical_id, CALL_AST_CHECK);
+    smp_send_ipi(cpu, CALL_AST_CHECK);
 }
 
-void smp_pmap_update(unsigned logical_id)
+void smp_pmap_update(unsigned cpu)
 {
-    smp_send_ipi(logical_id, CALL_PMAP_UPDATE);
+    smp_send_ipi(cpu, CALL_PMAP_UPDATE);
 }
 
 static void
-wait_for_ipi(void)
+wait_for_startup_ipi(uint32_t apic_id)
 {
-    /* This could have a timeout, but if the IPI
-     * is never delivered, its a disaster anyway */
-    while (lapic->icr_low.delivery_status == SEND_PENDING) {
-	cpu_pause();
+    unsigned int remaining = 10000;
+    while (lapic_ipi_pending()) {
+        if (remaining-- == 0)
+            panic("SMP: startup IPI to APIC ID %#x timed out", apic_id);
+        pit_udelay(10);
     }
 }
 
 static int
-smp_send_ipi_init(int apic_id)
+smp_send_ipi_init(uint32_t apic_id)
 {
     int err;
 
-    lapic->error_status.r = 0;
-    err = lapic->error_status.r;
+    lapic_write(error_status, 0);
+    err = lapic_read(error_status);
 
     /* Assert INIT IPI:
      *
@@ -100,7 +103,7 @@ smp_send_ipi_init(int apic_id)
     apic_send_ipi(NO_SHORTHAND, INIT, PHYSICAL, ASSERT, EDGE, 0, apic_id);
 
     /* Wait for delivery */
-    wait_for_ipi();
+    wait_for_startup_ipi(apic_id);
 
     /* Deassert INIT IPI:
      *
@@ -112,9 +115,9 @@ smp_send_ipi_init(int apic_id)
     apic_send_ipi(NO_SHORTHAND, INIT, PHYSICAL, DE_ASSERT, EDGE, 0, apic_id);
 
     /* Wait for delivery */
-    wait_for_ipi();
+    wait_for_startup_ipi(apic_id);
 
-    err = lapic->error_status.r;
+    err = lapic_read(error_status);
     if (err) {
         printf("ESR error upon INIT 0x%x\n", err);
     }
@@ -122,14 +125,14 @@ smp_send_ipi_init(int apic_id)
 }
 
 static int
-smp_send_ipi_startup_twice(int apic_id, int vector)
+smp_send_ipi_startup_twice(uint32_t apic_id, int vector)
 {
     int i, accept_err, send_err;
     volatile int err;
 
     for (i = 0; i < 2; i++) {
-        lapic->error_status.r = 0;
-        err = lapic->error_status.r;
+        lapic_write(error_status, 0);
+        err = lapic_read(error_status);
         /* Suppress unused variable warning for the necessary dummy read.*/
         (void) err;
 
@@ -143,13 +146,13 @@ smp_send_ipi_startup_twice(int apic_id, int vector)
         pit_udelay(10);
 
         /* Wait for other cpu to accept IPI */
-        wait_for_ipi();
-        send_err = lapic->error_status.r;
+        wait_for_startup_ipi(apic_id);
+        send_err = lapic_read(error_status);
 
         pit_udelay(10);
 
-        lapic->error_status.r = 0;
-        accept_err = lapic->error_status.r & 0xef;
+        lapic_write(error_status, 0);
+        accept_err = lapic_read(error_status) & 0xef;
 
         if (send_err || accept_err)
             break;
@@ -198,17 +201,14 @@ int smp_startup_cpus(unsigned bsp_apic_id, phys_addr_t start_eip)
      * (bhyve) and is not the documented per-AP INIT/SIPI sequence. */
     ncpus = apic_get_numcpus();
     for (cpu = 0; cpu < ncpus; cpu++) {
-        int apic_id = apic_get_cpu_apic_id(cpu);
-        if (apic_id < 0 || apic_id == (int)bsp_apic_id)
+        uint32_t apic_id = apic_get_cpu_apic_id(cpu);
+        if (apic_id == UINT32_MAX || apic_id == bsp_apic_id)
             continue;
         smp_send_ipi_init(apic_id);
         err = smp_send_ipi_startup_twice(apic_id, start_eip >> STARTUP_VECTOR_SHIFT);
-        if (err) {
-            printf("FATAL: AP %d failed to start\n", cpu);
-            while(1) {
-                cpu_pause();
-            }
-        }
+        if (err)
+            panic("SMP: AP %d (APIC ID %#x) failed to start: ESR %#x",
+                  cpu, apic_id, err);
     }
     printf("done\n");
     return 0;

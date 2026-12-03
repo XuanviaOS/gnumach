@@ -141,20 +141,20 @@ linux_intr (int irq)
 }
 
 /* IRQ mask according to Linux drivers */
-static unsigned linux_pic_mask;
+static boolean_t linux_irq_masked[NINTR];
 
 /* These only record that Linux requested to mask IRQs */
 void
 disable_irq (unsigned int irq_nr)
 {
   unsigned long flags;
-  unsigned mask = 1U << irq_nr;
+  assert (irq_nr < NINTR);
 
   save_flags (flags);
   cli ();
-  if (!(linux_pic_mask & mask))
+  if (!linux_irq_masked[irq_nr])
   {
-    linux_pic_mask |= mask;
+    linux_irq_masked[irq_nr] = TRUE;
     __disable_irq(irq_nr);
   }
   restore_flags (flags);
@@ -164,13 +164,13 @@ void
 enable_irq (unsigned int irq_nr)
 {
   unsigned long flags;
-  unsigned mask = 1U << irq_nr;
+  assert (irq_nr < NINTR);
 
   save_flags (flags);
   cli ();
-  if (linux_pic_mask & mask)
+  if (linux_irq_masked[irq_nr])
   {
-    linux_pic_mask &= ~mask;
+    linux_irq_masked[irq_nr] = FALSE;
     __enable_irq(irq_nr);
   }
   restore_flags (flags);

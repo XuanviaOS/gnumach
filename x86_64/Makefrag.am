@@ -112,7 +112,9 @@ libkernel_a_SOURCES += \
 
 if enable_apic
 libkernel_a_SOURCES += \
-	i386/i386at/ioapic.c
+	i386/i386at/ioapic.c \
+	i386/i386at/vtd_irq.c \
+	i386/i386at/vtd_irq.h
 else
 libkernel_a_SOURCES += \
 	i386/i386/pic.c \

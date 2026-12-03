@@ -90,14 +90,13 @@ boot_entry:
 
 #ifdef APIC
 	pushl   %edx
-	/* Enable local apic in xAPIC mode */
+	/* Enable local APIC in the firmware-selected mode */
 	xorl	%eax, %eax
 	xorl	%edx, %edx
 	movl	$APIC_MSR, %ecx
 	rdmsr
 	orl	$APIC_MSR_ENABLE, %eax
 	orl	$APIC_MSR_BSP, %eax
-	andl	$(~APIC_MSR_X2APIC), %eax
 	movl	$APIC_MSR, %ecx
 	wrmsr
 	popl    %edx
