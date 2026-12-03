@@ -1675,8 +1675,12 @@ vm_page_manage(struct vm_page *page)
     assert(page->seg_index < ARRAY_SIZE(vm_page_segs));
     assert(page->type == VM_PT_RESERVED);
 
+    struct vm_page_seg *seg = &vm_page_segs[page->seg_index];
+
     vm_page_set_type(page, 0, VM_PT_FREE);
-    vm_page_seg_free_to_buddy(&vm_page_segs[page->seg_index], page, 0);
+    simple_lock(&seg->lock);
+    vm_page_seg_free_to_buddy(seg, page, 0);
+    simple_unlock(&seg->lock);
 }
 
 struct vm_page *
