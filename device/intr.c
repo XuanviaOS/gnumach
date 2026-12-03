@@ -80,11 +80,19 @@ search_intr (struct irqdev *dev, ipc_port_t dst_port)
   return NULL;
 }
 
+static boolean_t
+user_irq_needs_mask (unsigned int irq)
+{
+#if defined(APIC) && !defined(LINUX_DEV)
+  return irqinfo[irq].trigger == IOAPIC_LEVEL_TRIGGERED;
+#else
+  return TRUE;
+#endif
+}
+
 
 /*
  * Interrupt handling logic:
- * PCI interrupts are raised on master processor only.
- *
  * interrupt.S raises spl (thus IF cleared)
  * For edge triggered interrupts (to ensure none are missed):
  *   - interrupt.S EOI
@@ -94,7 +102,8 @@ search_intr (struct irqdev *dev, ipc_port_t dst_port)
  *   - interrupt.S EOI
  *
  * For pure in-kernel handlers, they do whatever they want with IF cleared.
- * When a userland handler is registered, queue_intr masks the irq.
+ * When a userland handler is registered, queue_intr masks a level IRQ.
+ * An I/O APIC edge can be lost if it arrives while the pin is masked.
  * interrupt.S lowers spl with splx_cli, thus IF still cleared
  * iret, that also sets IF
  *
@@ -105,6 +114,7 @@ irq_acknowledge (ipc_port_t receive_port)
 {
   user_intr_t *e;
   kern_return_t ret = 0;
+  unsigned int irq = 0;
 
   spl_t s = simple_lock_irq(&intr_lock);
   e = search_intr (&irqtab, receive_port);
@@ -119,14 +129,18 @@ irq_acknowledge (ipc_port_t receive_port)
       if (!e->n_unacked)
         ret = D_INVALID_OPERATION;
       else
-        e->n_unacked--;
+        {
+          e->n_unacked--;
+          irq = irqtab.irq[e->id];
+        }
     }
   simple_unlock_irq(s, &intr_lock);
 
   if (ret)
     return ret;
 
-  __enable_irq (irqtab.irq[e->id]);
+  if (user_irq_needs_mask (irq))
+    __enable_irq (irq);
 
   return D_SUCCESS;
 }
@@ -137,7 +151,8 @@ queue_intr (struct irqdev *dev, int id, user_intr_t *e)
 {
   /* Until userland has handled the IRQ in the driver, we have to keep it
    * disabled. Level-triggered interrupts would keep raising otherwise. */
-  __disable_irq (dev->irq[id]);
+  if (user_irq_needs_mask (dev->irq[id]))
+    __disable_irq (dev->irq[id]);
 
 #ifdef LINUX_DEV /* user_irq_handler does its own locking */
   spl_t s = simple_lock_irq(&intr_lock);
@@ -239,39 +254,37 @@ install_user_intr_handler (struct irqdev *dev, int id, unsigned long flags,
 {
   unsigned int irq = dev->irq[id];
   struct intr_list **head = &user_intr_handlers[id];
-  struct intr_list *new, *old = *head;
+  struct intr_list *new;
   spl_t s;
 
   flags |= SA_SHIRQ;
 
   assert (irq < NINTR);
 
-  /* Don't allow overriding hardclock/kdintr etc */
-  if ((ivect[irq] != user_irq_handler) && (ivect[irq] != intnull))
-    {
-      printf("You can't have this interrupt %d:%d\n", id, irq);
-      return D_ALREADY_OPEN;
-    }
-
-  if (old)
-    {
-      if (!(old->flags & flags & SA_SHIRQ))
-        {
-          printf ("Cannot share irq\n");
-          return D_ALREADY_OPEN;
-        }
-    }
-
   new = (struct intr_list *)kalloc (sizeof (struct intr_list));
   new->user_intr = user_intr;
   new->flags = flags;
 
   s = simple_lock_irq(&intr_lock);
+  if ((ivect[irq] != user_irq_handler && ivect[irq] != intnull)
+      || (*head && !((*head)->flags & flags & SA_SHIRQ)))
+    {
+      simple_unlock_irq(s, &intr_lock);
+      kfree ((vm_offset_t) new, sizeof (*new));
+      return D_ALREADY_OPEN;
+    }
+
+  boolean_t first = ivect[irq] == intnull;
+#ifdef APIC
+  if (first)
+    ioapic_route_user_irq (irq);
+#endif
   new->next = *head;
   *head = new;
   ivect[irq] = user_irq_handler;
   iunit[irq] = (int)irq;
-  unmask_irq (irq);
+  if (first)
+    unmask_irq (irq);
   simple_unlock_irq(s, &intr_lock);
 
   return D_SUCCESS;
@@ -343,11 +356,13 @@ intr_thread (void)
 
 	      if (e->n_unacked)
 		printf("irq handler [%d]: still %d unacked irqs in entry %p\n", e->id, e->n_unacked, e);
-	      while (e->n_unacked)
-	      {
-		__enable_irq (irqtab.irq[e->id]);
-		e->n_unacked--;
-	      }
+	      if (user_irq_needs_mask (irqtab.irq[e->id]))
+		while (e->n_unacked)
+		  {
+		    __enable_irq (irqtab.irq[e->id]);
+		    e->n_unacked--;
+		  }
+	      e->n_unacked = 0;
 
 	      /* Account for all interrupts that could not be delivered */
 	      irqtab.tot_num_intr -= e->interrupts;
