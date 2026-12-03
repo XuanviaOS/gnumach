@@ -64,22 +64,22 @@ partitions 1–4 and primary GPT partitions 1–128 with 128-byte entries. The
 driver does not follow extended MBR chains or repair a GPT from its backup.
 Do not edit partition tables while the corresponding devices are open.
 
-For SMP on the four direct-boot boards above, configure with
+For SMP on x86 or the four direct-boot boards above, configure with
 `--enable-ncpus=4` and run:
 
     $ MACH_TEST_CPUS=4 make run-smp
-    $ MACH_TEST_CPUS=4 MACH_TEST_DEFAULT_PSET=1 make run-smp
-    $ MACH_TEST_CPUS=4 MACH_TEST_DEFAULT_PSET=1 make check
+    $ MACH_TEST_CPUS=4 make run-smp-default
+    $ MACH_TEST_CPUS=4 make check
 
 Repeat with `MACH_TEST_CPUS=1` or `2` to check the same kernel with fewer
 CPUs. The SMP test checks the exact online CPU count. With the default
 boot policy it assigns non-boot CPUs to dedicated processor sets and runs
-a worker on each. With `MACH_TEST_DEFAULT_PSET=1`, the runner passes the
+a worker on each. For `run-smp-default`, the runner passes the
 kernel option `mach-smp=default`, which starts every CPU in the default
 processor set. In this mode the test does not bind workers or reassign
 processors; it checks that the workers collectively execute on every CPU.
-Both modes exercise shared atomics, floating-point context and concurrent
-VM allocation and release.
+Both modes exercise shared atomics, floating-point context, concurrent
+VM allocation and release, and invalidation of a mapping shared across CPUs.
 
 The emulated SMP platforms are AArch64 virt (EL1, GICv2 and PSCI CPU_ON),
 RISC-V virt (OpenSBI HSM, IPI and RFENCE), LoongArch virt (UEFI and IOCSR
@@ -91,6 +91,90 @@ The Malta port polls inter-CPU requests in SMP idle loops and via
 per-CPU timer interrupts rather than using hardware IPIs. An idle SMP
 guest can therefore use host CPU time. These tests are not a substitute for
 physical hardware, CPU hotplug, or device interrupt coverage.
+
+To exercise MADT x2APIC processor entries above APIC ID 255, configure
+an x86-64 kernel with `--enable-ncpus=16` and run its SMP test under QEMU:
+
+    $ make tests/test-smp-default.iso QEMU_SMP_CPUS=16
+    $ bash /path/to/source/tests/check-x2apic.sh --tcg tests/test-smp-default.iso x2apic-logs
+
+The x86-64 cross-architecture CI job runs both four-vCPU SMP processor-set
+tests and this TCG check. With the `--tcg` option omitted, the script instead
+requires an x2APIC-capable KVM host and tests both full and split IRQ chips.
+Both accelerators test 16 online vCPUs in topologies with 264 and 512
+possible CPUs. The larger topology exercises ACPI tables spanning multiple
+pages. All runs require x2APIC mode, APIC IDs 100–107 (hexadecimal) for CPU
+slots 8–15, worker execution on all 16 slots, and a successful test exit.
+Mach assigns newly registered user-space IRQs across online CPUs with
+addressable physical APIC IDs. The native I/O APIC range is 0–254.
+KVM guests that advertise extended destinations in x2APIC mode can use
+IDs up to 32767. Legacy in-kernel device handlers keep the boot-time
+IRQ destination. If the BSP's ID is outside the available range, Mach
+uses its local APIC timer and routes external IRQs to an addressable AP.
+`mach-irq-remap=on` selects the experimental Intel VT-d x2APIC I/O APIC
+remapping backend instead of direct delivery. Each I/O APIC must have a
+direct DMAR device scope on an unused VT-d unit supporting interrupt
+remapping, extended interrupt mode and queued invalidation. I/O APICs
+under different units use independent interrupt tables and queues.
+It validates each source ID, supports full 32-bit x2APIC destinations, and
+invalidates the interrupt entry cache before unmasking a moved IRQ. An
+unsupported configuration stops boot when the option is explicitly selected
+or no CPU has an addressable direct destination and remapping is required.
+This mode does not set up DMA translation, MSI/MSI-X remapping, or AMD
+IOMMUs. Hardware delivery has only been tested with QEMU's single Intel unit.
+A GSI without an ISA override must fit in Mach's mapped IRQ range.
+
+Run the dual I/O APIC regression with an x86 APIC kernel, `module-hello`,
+QEMU microvm with the second I/O APIC enabled, and GDB:
+
+    $ python3 /path/to/source/tests/check-dual-ioapic.py ./gnumach tests/module-hello
+
+For x86-64, QEMU's direct Multiboot loader requires an ELF32 container.
+Convert the image for QEMU only and keep the original for GDB symbols:
+
+    $ objcopy -O elf32-i386 --strip-all gnumach gnumach-elf32
+    $ python3 /path/to/source/tests/check-dual-ioapic.py ./gnumach tests/module-hello --qemu qemu-system-x86_64 --boot-kernel ./gnumach-elf32
+
+GDB supplies synthetic ISA overrides for the PIT and IRQ 5 and moves the
+secondary controller's GSI base to 96. The fixture checks both the IRQ 5
+override and direct GSI 98, then asserts each pin with qtest to verify masking,
+unmasking and repeated level-triggered delivery after broadcast EOI.
+Run with `--eoi directed` or `--eoi legacy-directed` to additionally have
+GDB supply the LAPIC EOI-suppression bit to the kernel handler on a live
+interrupt. The QEMU trace must show either an EOI register write containing
+the interrupt vector (I/O APIC 0x20) or a masked edge transition followed by
+restoration of the level route (I/O APIC 0x11). Both modes still use the
+emulator's normal LAPIC acknowledgement for interrupt delivery.
+Run with `--lapic-override` to make the xAPIC MMIO address come from a
+synthetic MADT type 5 entry, with a zero address in the main table header.
+Run with `--ap-destination` on x86-64 to verify that a secondary I/O APIC
+interrupt reaches an AP after the user-space route is assigned. Use
+`--high-bsp-destination` to inject an out-of-range BSP ID into the I/O APIC
+configuration and check fallback delivery and the BSP local timer. The
+injected case uses a QEMU BSP whose actual APIC ID is zero.
+Run with `--kvm-high-destination` on a KVM host that supports x2APIC
+and QEMU's `kvm-msi-ext-dest-id` feature. This uses a Q35 split IRQ chip
+and verifies actual IRQ 17 delivery to the vCPU with APIC ID 0x100.
+`--vtd-high-destination` instead disables that KVM feature and uses QEMU's
+Intel IOMMU with extended interrupt mode. It checks that the same level IRQ
+reaches APIC ID 0x100, then reaches the BSP after changing the cached route.
+Add `--vtd-auto` to inject the absence of any direct destination; this tests
+the automatic remapping path without passing `mach-irq-remap=on`.
+Add `--online-cpus 16` on a kernel configured for at least 16 CPUs to
+verify the delivery with 16 online vCPUs. The probe checks the kernel's
+online count as well as the CPU that actually services IRQ 17.
+Use `--qemu qemu-system-i386` for a 32-bit kernel or
+`--qemu qemu-system-x86_64` for a 64-bit kernel so that GDB uses the correct
+register layout for the guest. For PC BIOS boot, particularly the i386
+high-destination probes, pass `--grub-directory /path/to/i386-pc` instead
+of `--boot-kernel`; the probe builds an ISO with `grub-mkrescue`.
+Set `QEMU_KVM_APIC_TESTS=1` to include the KVM, explicit VT-d, and
+automatic VT-d high-destination probes in either x86 cross-test job,
+using GRUB and 16 online vCPUs. The x86-64 job also checks both KVM IRQ
+chip topologies.
+Logs are retained in the temporary directory it prints, or given by
+`--log-dir`. Both x86 cross-architecture CI jobs run the dual I/O APIC
+fixture, including the MADT type 5 variant, and upload their logs.
 
 Also, you can debug the existing tests, or a new one, by starting on one shell
 

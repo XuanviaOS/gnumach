@@ -23,9 +23,9 @@ jobs:
       matrix:
         include:
           - arch: i386
-            packages: gcc-multilib qemu-system-x86 grub-pc-bin grub-common xorriso
+            packages: gcc-multilib qemu-system-x86 grub-pc-bin grub-common xorriso gdb-multiarch
           - arch: x86_64
-            packages: qemu-system-x86 grub-pc-bin grub-common xorriso
+            packages: qemu-system-x86 grub-pc-bin grub-common xorriso gdb-multiarch
           - arch: aarch64
             packages: gcc-aarch64-linux-gnu qemu-system-arm
           - arch: riscv64
@@ -80,3 +80,5 @@ jobs:
             build/*/test-suite.log
             build/*/tests/**/test-suite.log
             build/mach/tests/*.raw
+            build/dual-ioapic/**/*.log
+            build/x2apic/*

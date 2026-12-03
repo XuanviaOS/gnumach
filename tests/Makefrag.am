@@ -36,6 +36,8 @@ TESTS += $(USER_TESTS)
 
 EXTRA_DIST += \
 	tests/README \
+	tests/check-dual-ioapic.py \
+	tests/check-x2apic.sh \
 	tests/grub.cfg.single.template \
 	tests/grub.cfg.xen.template \
 	tests/run-qemu.sh.template \
