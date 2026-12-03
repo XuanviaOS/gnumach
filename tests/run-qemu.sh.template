@@ -25,16 +25,15 @@ case QEMU_BIN in
     qemu-system-mips64el) boot_prefix="mach-cpus=$cpu_count " ;;
     *) boot_prefix= ;;
 esac
-test_mode=
-if [ "${MACH_TEST_DEFAULT_PSET:-0}" = 1 ]; then
-    boot_prefix="${boot_prefix}mach-smp=default "
-    test_mode=' default'
-fi
+case 'TESTNAME' in
+    smp) smp_args=" $cpu_count" ;;
+    smp-default)
+        boot_prefix="${boot_prefix}mach-smp=default "
+        smp_args=" $cpu_count default" ;;
+    *) smp_args= ;;
+esac
 
-if QEMU_INITRD_BOOT && [ 'TESTNAME' = smp ]; then
-    set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
-        -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume) '"$cpu_count$test_mode"
-elif QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
+if QEMU_INITRD_BOOT && [ 'TESTNAME' = initrd ]; then
     if ! command -v cpio >/dev/null; then
         echo 'skipping, cpio not found for the initrd test'
         exit 77
@@ -103,12 +102,21 @@ elif QEMU_INITRD_BOOT && [ 'TESTNAME' = virtio-blk ]; then
     esac
 elif QEMU_INITRD_BOOT; then
     set -- -kernel 'GNUMACH_IMAGE' -initrd tests/module-TESTNAME \
-        -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
+        -append "$boot_prefix"'mach-module=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'"$smp_args"
 elif QEMU_FDT_BOOT; then
     set -- -kernel 'GNUMACH_IMAGE' \
         -device 'guest-loader,addr=QEMU_MODULE_ADDRESS,kernel=tests/module-TESTNAME,bootargs=module-TESTNAME ${host-port} ${device-port} $(task-create) $(task-resume)'
 else
     set -- -cdrom tests/test-TESTNAME.iso
+    case 'TESTNAME' in
+        smp|smp-default)
+            iso_cpu_count=$(cat tests/smp-cpus)
+            if [ -n "$MACH_TEST_CPUS" ] && [ "$cpu_count" != "$iso_cpu_count" ]; then
+                echo 'SMP ISO CPU count differs from MACH_TEST_CPUS; rerun through make' >&2
+                exit 2
+            fi
+            cpu_count=$iso_cpu_count ;;
+    esac
 fi
 echo "temp log $log"
 

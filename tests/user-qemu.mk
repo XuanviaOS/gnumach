@@ -227,9 +227,10 @@ if HOST_loongarch64
 QEMU_OPTS = -machine virt -cpu la464 -m 1G -nographic -no-reboot -monitor none
 else
 if HOST_mips64el
-QEMU_OPTS = -machine malta -cpu MIPS64R2-generic -m 256M -display none -monitor none -serial null -serial null -serial stdio -no-reboot
+QEMU_OPTS = -machine malta -cpu MIPS64R2-generic -m 256M -display none -monitor none -serial null -serial null -serial stdio -nic none -no-reboot
 else
-QEMU_OPTS = -m 2047 -nographic -no-reboot -monitor none -serial stdio -boot d
+QEMU_X86_MEMORY ?= 2047
+QEMU_OPTS = -m $(QEMU_X86_MEMORY) -nographic -no-reboot -monitor none -serial stdio -boot d
 endif
 endif
 endif
@@ -282,7 +283,7 @@ endif
 endif
 
 if enable_smp
-QEMU_SMP_CPUS ?= 2
+QEMU_SMP_CPUS ?= $(or $(MACH_TEST_CPUS),2)
 else
 QEMU_SMP_CPUS ?= 1
 endif
@@ -308,6 +309,7 @@ tests/test-%.iso: tests/module-% $(GNUMACH) $(srcdir)/tests/grub.cfg.single.temp
 	< $(srcdir)/tests/grub.cfg.single.template		\
 		sed -e "s|BOOTMODULE|$(notdir $<)|g"		\
 		    -e "s/GNUMACHARGS/$(GNUMACH_ARGS)/g"	\
+		    -e "s/MODULEARGS/$(TEST_MODULE_ARGS)/g"	\
 		    -e "s/TEST_START_MARKER/$(TEST_START_MARKER)/g"	\
 		>$(builddir)/tests/isofiles-$*/boot/grub/grub.cfg
 	cp $(GNUMACH) $(builddir)/tests/isofiles-$*/boot/gnumach
@@ -356,29 +358,32 @@ FP_USER_TESTS = \
 	tests/test-thread-state-fp
 
 USER_TESTS = $(COMMON_USER_TESTS) $(FP_USER_TESTS)
-if HOST_aarch64
 if enable_smp
-USER_TESTS += tests/test-smp
+tests/module-smp-default: tests/module-smp
+	cp $< $@
 endif
-endif
-if HOST_riscv64
+if PLATFORM_at
 if enable_smp
-USER_TESTS += tests/test-smp
+USER_TESTS += tests/test-smp tests/test-smp-default
+tests/test-smp.iso tests/test-smp-default.iso: tests/smp-cpus
+tests/smp-cpus: force-smp-cpus
+	$(AM_V_GEN)printf '%s\n' '$(QEMU_SMP_CPUS)' > $@.tmp
+	$(AM_V_at)if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+.PHONY: force-smp-cpus
+force-smp-cpus:
+tests/test-smp.iso: TEST_MODULE_ARGS = $(QEMU_SMP_CPUS)
+tests/test-smp-default.iso: TEST_MODULE_ARGS = $(QEMU_SMP_CPUS) default
+tests/test-smp-default.iso: GNUMACH_ARGS += mach-smp=default
 endif
-endif
-if HOST_loongarch64
-if enable_smp
-USER_TESTS += tests/test-smp
-endif
-endif
-if HOST_mips64el
-if enable_smp
-USER_TESTS += tests/test-smp
-endif
-QEMU_BOOT_PREFIX = mach-cpus=$(QEMU_SMP_CPUS)
 endif
 if HOST_INITRD_BOOT
+if enable_smp
+USER_TESTS += tests/test-smp tests/test-smp-default
+endif
 USER_TESTS += tests/test-initrd tests/test-virtio-blk
+endif
+if HOST_mips64el
+QEMU_BOOT_PREFIX = mach-cpus=$(QEMU_SMP_CPUS)
 endif
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))

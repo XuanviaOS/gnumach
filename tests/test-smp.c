@@ -5,11 +5,28 @@
 #include <mach.user.h>
 #include <mach_host.user.h>
 
-enum { max_cpus = 8, iterations = 64 };
+enum { max_cpus = 16, iterations = 64 };
 
 static unsigned int entered, finished, start, total;
 static unsigned int observed, online;
+static unsigned int old_mapping_seen, new_mapping_ready;
+static vm_address_t shared_address;
 static boolean_t default_pset;
+
+static void
+sample_worker_cpu(thread_t self, unsigned long slot)
+{
+  thread_sched_info_data_t info;
+  mach_msg_type_number_t count = THREAD_SCHED_INFO_COUNT;
+
+  ASSERT_RET(thread_info(self, THREAD_SCHED_INFO, (thread_info_t) &info,
+                         &count), "read worker CPU from scheduler");
+  ASSERT(info.last_processor >= 0 && info.last_processor < online,
+         "unexpected worker CPU");
+  ASSERT(default_pset || info.last_processor == slot,
+         "worker left its dedicated CPU");
+  __atomic_fetch_or(&observed, 1U << info.last_processor, __ATOMIC_RELAXED);
+}
 
 static void
 worker(void *arg)
@@ -47,6 +64,13 @@ worker(void *arg)
   while (!__atomic_load_n(&start, __ATOMIC_ACQUIRE))
     __atomic_signal_fence(__ATOMIC_ACQUIRE);
 
+  volatile unsigned int *shared_word = (void *) shared_address;
+  ASSERT(*shared_word == 1, "worker did not see the original mapping");
+  __atomic_fetch_or(&old_mapping_seen, mask, __ATOMIC_RELEASE);
+  while (!__atomic_load_n(&new_mapping_ready, __ATOMIC_ACQUIRE))
+    __atomic_signal_fence(__ATOMIC_ACQUIRE);
+  ASSERT(*shared_word == 2, "worker retained a stale mapping after remap");
+
   for (unsigned int iteration = 0; iteration < iterations; iteration++)
     {
       vm_address_t address = 0;
@@ -70,16 +94,7 @@ worker(void *arg)
                  "deallocate the worker page");
       __atomic_fetch_add(&total, 1, __ATOMIC_RELAXED);
       if (!(iteration % 8)) {
-        thread_sched_info_data_t info;
-        mach_msg_type_number_t count = THREAD_SCHED_INFO_COUNT;
-
-        ASSERT_RET(thread_info(self, THREAD_SCHED_INFO, (thread_info_t)&info,
-                               &count), "read worker CPU from scheduler");
-        ASSERT(info.last_processor >= 0 && info.last_processor < online,
-               "unexpected worker CPU");
-        ASSERT(default_pset || info.last_processor == slot,
-               "worker left its dedicated CPU");
-        __atomic_fetch_or(&observed, 1U << info.last_processor, __ATOMIC_RELAXED);
+        sample_worker_cpu(self, slot);
         msleep(1);
       }
     }
@@ -109,6 +124,10 @@ worker(void *arg)
   if (!default_pset)
     ASSERT(current_slot == slot, "thread left its assigned CPU");
 #endif
+  if (default_pset)
+    while (__atomic_load_n(&observed, __ATOMIC_RELAXED) != (1U << online) - 1)
+      sample_worker_cpu(self, slot);
+
   __atomic_fetch_or(&finished, mask, __ATOMIC_RELEASE);
   ASSERT_RET(thread_terminate(self), "terminate worker");
   FAILURE("worker returned from self-termination");
@@ -139,6 +158,8 @@ main(int argc, char *argv[], int envc, char *envp[])
   integer_t slots[max_cpus];
   unsigned int mask = 0;
   unsigned int workers;
+  vm_offset_t old_copy = 0;
+  mach_msg_type_number_t old_copy_size = 0;
   int expected = 0;
 
   ASSERT((argc == 4 || (argc == 5 && strcmp(argv[4], "default") == 0)) &&
@@ -196,6 +217,15 @@ main(int argc, char *argv[], int envc, char *envp[])
   else
     ASSERT(mask == (1U << expected) - 2, "missing non-boot CPU");
 
+  if (workers) {
+    ASSERT_RET(vm_allocate(mach_task_self(), &shared_address, vm_page_size, TRUE),
+               "allocate the shared TLB test page");
+    *(volatile unsigned int *) shared_address = 1;
+    ASSERT_RET(vm_read(mach_task_self(), shared_address, vm_page_size,
+                       &old_copy, &old_copy_size), "retain the original mapping data");
+    ASSERT(old_copy_size == vm_page_size, "unexpected TLB test copy size");
+  }
+
   for (unsigned int slot = 1; slot <= workers; slot++)
     {
       if (!default_pset)
@@ -209,7 +239,25 @@ main(int argc, char *argv[], int envc, char *envp[])
 
   wait_mask(&entered, mask);
   __atomic_store_n(&start, 1, __ATOMIC_RELEASE);
+  if (workers) {
+    vm_address_t replacement = shared_address;
+    wait_mask(&old_mapping_seen, mask);
+    ASSERT_RET(vm_deallocate(mach_task_self(), shared_address, vm_page_size),
+               "remove the mapping while other CPUs use this address space");
+    ASSERT_RET(vm_allocate(mach_task_self(), &replacement, vm_page_size, FALSE),
+               "map a new page at the old virtual address");
+    ASSERT(replacement == shared_address, "replacement used a different virtual address");
+    *(volatile unsigned int *) replacement = 2;
+    __atomic_store_n(&new_mapping_ready, 1, __ATOMIC_RELEASE);
+  }
   wait_mask(&finished, mask);
+  if (workers) {
+    ASSERT(*(volatile unsigned int *) old_copy == 1, "remap changed the old copy");
+    ASSERT_RET(vm_deallocate(mach_task_self(), old_copy, old_copy_size),
+               "release the original TLB test data");
+    ASSERT_RET(vm_deallocate(mach_task_self(), shared_address, vm_page_size),
+               "release the replacement TLB test page");
+  }
   ASSERT(__atomic_load_n(&total, __ATOMIC_RELAXED) == workers * iterations,
          "shared atomic count mismatch");
   for (unsigned int slot = 1; slot <= workers; slot++)
